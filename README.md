@@ -1,6 +1,6 @@
 # CLAVAGEN
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24613299.svg)](https://doi.org/10.5281/zenodo.24613299)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24641213.svg)](https://doi.org/10.5281/zenodo.24641213)
 
 **CL**assification · **A**lignment · **VA**riant calling · **GEN**otype & **GEN**ealogy
 
