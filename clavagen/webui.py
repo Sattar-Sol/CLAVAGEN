@@ -58,6 +58,7 @@ table{border-collapse:collapse;width:100%;font-size:13px}td,th{border-bottom:1px
 th{background:#f6f7f9}
 .badge{color:#fff;padding:2px 8px;border-radius:10px;font-size:12px;white-space:nowrap}
 .warn{color:#b45309;font-size:13px}
+.check{color:#c00000;font-size:12px;margin-top:2px}.checkbox{border:2px solid #c00000;background:#fff5f5;color:#c00000;border-radius:8px;padding:6px 12px;margin:6px 0;font-size:13px}
 .toolbar{background:#fff;border-bottom:1px solid #e3e7ee;padding:10px 18px;flex:none}
 .toolbar .top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .toolbar .title{font-weight:700;font-size:15px;margin-right:auto}
@@ -257,7 +258,7 @@ li.risk{color:#b2182b}
 </div>
 
 <div class="view" id="v-history"><div class="wrap"><div class="card"><h2>Previous analyses</h2>
-<p class="hint" id="h-folder"></p><table class="hist"><thead><tr><th>Date</th><th>Patients</th><th>Variants</th><th>Highest class</th><th>Results</th></tr></thead>
+<p class="hint" id="h-folder"></p><table class="hist"><thead><tr><th>Date</th><th>Patients</th><th>Variants</th><th>Highest class</th><th>Results</th><th></th></tr></thead>
 <tbody id="h-body"></tbody></table></div></div></div>
 
 <div class="view" id="v-help"><div class="wrap"><div class="card help"><h2>How to use</h2><ol>
@@ -268,7 +269,8 @@ li.risk{color:#b2182b}
 <li><b>Patients</b>: click <i>+ Add patient</i> - a pop-up window asks for the patient's ID, sex, age, indication, phenotypes, reviewer evidence and sequence(s). Add as many patients as needed; use <i>Edit</i>, <i>Copy</i> or <i>Remove</i> in the list. <i>Import patient list</i> reads a CSV/TSV with columns <code>id, sex, age, indication, phenotypes, evidence, query</code> (query = sequence).</li>
 <li>Choose where results are saved with <i>Choose folder...</i> (remembered), then <b>Run analysis</b>.</li>
 <li><b>Results</b>: pick a patient in the <i>Patient</i> list to see their variant maps, full report, alignments, clinical summary and files. <i>Cohort overview</i> shows all patients together.</li>
-<li>Each run is saved in one dated folder with a sub-folder per patient, plus <code>cohort_summary.html</code> / <code>.tsv</code>. <b>History</b> re-opens any previous run.</li></ol>
+<li>Each run is saved in one dated folder with a sub-folder per patient, plus <code>cohort_summary.html</code> / <code>.tsv</code>. <b>History</b> re-opens any previous run; <b>Re-analyse</b> repeats it with today's ClinVar and gnomAD data.</li>
+<li><b>Red text</b> marks points to check before reporting: a non-MANE transcript, missing or uncertain population data, a class taken from ClinVar that differs from the automated criteria, evidence entered by hand, an apparent homozygote, QC problems, and variants whose class <b>changed since their last analysis</b> (every analysed variant is logged in <code>variant_history.jsonl</code> in the results folder).</li></ol>
 <p class="hint">Heterozygous SNVs are recognised from IUPAC codes (R, Y, S, W, K, M). Results are decision support only and must be reviewed by a qualified clinical scientist / geneticist.</p></div></div></div>
 
 <script>
@@ -505,6 +507,7 @@ async function svgToPng(svgText){return new Promise((res,rej)=>{const img=new Im
   const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.scale(s,s);x.drawImage(img,0,0);res(c.toDataURL('image/png'));}catch(e){rej(e)}};
  img.onerror=rej;img.src='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(svgText)));});}
 const rel=u=>u.split("/runs/"+current.name+"/")[1];
+const flagsHtml=v=>(v.change?'<div class="'+(v.change.startsWith('CHANGED')?'check':'hint')+'">'+esc(v.change)+'</div>':'')+(v.flags||[]).map(f=>'<div class="check">&#9888; '+esc(f)+'</div>').join('');
 function renderCohort(d){
  let h='<div class="wrap">'+(d.cohort?'<p><button class="b secondary small" id="open-cohort">Open cohort_summary.html</button></p>':'')+
   '<table><tr><th>Patient</th><th>Sex / age</th><th>Indication / phenotypes</th><th>Variants (ACMG class)</th><th>Result</th></tr>';
@@ -512,7 +515,7 @@ function renderCohort(d){
   if(!p.ok){h+='<tr><td><b>'+esc(p.id)+'</b></td><td colspan=4 class="warn">Analysis failed: '+esc(p.error)+'</td></tr>';return;}
   const seen=new Set();const vs=p.samples.flatMap(s=>s.variants).filter(v=>{const k=(v.gene||'')+'|'+v.c+'|'+v.p;if(seen.has(k))return false;seen.add(k);return true;});
   h+='<tr><td><a href="#" data-pi="'+i+'"><b>'+esc(p.id)+'</b></a></td><td>'+esc([pt.sex,pt.age].filter(Boolean).join(', '))+'</td><td>'+esc(pt.indication||'')+
-   '<br><span class="hint">'+esc((p.phenotypes||[]).join('; '))+'</span></td><td>'+(vs.length?vs.map(v=>'<b>'+esc(v.gene||'')+'</b> <span class="mono">'+esc(v.c+' '+v.p)+'</span> '+badge(v.cls)+basisTag(v)).join('<div style="height:6px"></div>'):'No variants detected')+
+   '<br><span class="hint">'+esc((p.phenotypes||[]).join('; '))+'</span></td><td>'+(vs.length?vs.map(v=>'<b>'+esc(v.gene||'')+'</b> <span class="mono">'+esc(v.c+' '+v.p)+'</span> '+badge(v.cls)+basisTag(v)+flagsHtml(v)).join('<div style="height:6px"></div>'):'No variants detected')+
    '</td><td>'+esc([...new Set(p.samples.map(s=>s.status))].join('; '))+'</td></tr>';});
  h+='</table><p class="hint">Click a patient to open their results.</p>';
  for(const f of (d.families||[])){
@@ -534,9 +537,9 @@ async function renderPatient(i){
  let maps='',alns='';
  for(const s of p.samples){
   maps+='<div class="mapbox"><h3>'+esc(p.id)+': '+esc(s.query)+' vs '+esc(s.reference)+' &mdash; '+esc(s.status)+'</h3>'+
-   s.warnings.map(w=>'<div class="warn">! '+esc(w)+'</div>').join('')+
+   (()=>{const sf=(s.flags||[]).filter(f=>!s.variants.some(v=>f.startsWith(v.c+': ')));return sf.length?'<div class="checkbox"><b>&#9888; Expert check before reporting</b>'+sf.map(f=>'<div>'+esc(f)+'</div>').join('')+'</div>':'';})()+
    '<img src="'+s.map+'" alt="variant map"><table style="margin-top:8px"><tr><th>ID</th><th>c.</th><th>p.</th><th>Type</th><th>Zygosity</th><th>Class</th><th>ACMG criteria</th></tr>'+
-   (s.variants.length?s.variants.map(v=>'<tr><td>'+esc(v.id)+'</td><td>'+esc(v.c)+'</td><td>'+esc(v.p)+'</td><td>'+esc(v.type)+'</td><td>'+esc(v.zyg)+'</td><td>'+badge(v.cls)+basisTag(v)+'</td><td>'+esc(v.crit)+'</td></tr>').join(''):'<tr><td colspan=7>No variants detected.</td></tr>')+'</table></div>';
+   (s.variants.length?s.variants.map(v=>'<tr><td>'+esc(v.id)+'</td><td>'+esc(v.c)+'</td><td>'+esc(v.p)+'</td><td>'+esc(v.type)+'</td><td>'+esc(v.zyg)+'</td><td>'+badge(v.cls)+basisTag(v)+flagsHtml(v)+'</td><td>'+esc(v.crit)+'</td></tr>').join(''):'<tr><td colspan=7>No variants detected.</td></tr>')+'</table></div>';
   const t=await (await fetch(s.aln)).text();alns+='<pre class="aln">'+esc(t)+'</pre>';}
  $("p-maps").innerHTML=maps;$("p-aln").innerHTML=alns;
  const md=await (await fetch(p.base+'clinical_summary.md')).text();$("p-summary").innerHTML='<pre class="md">'+esc(md)+'</pre>';
@@ -566,8 +569,13 @@ $("run").onclick=async()=>{const body={};fields.forEach(k=>body[k]=$(k).value);b
   $("status").textContent="Done.";await openRun(d,true);}catch(e){$("status").textContent="Error: "+e;}finally{$("run").disabled=false;}};
 async function loadHistory(){const h=await (await fetch("/history")).json();$("h-folder").textContent="Saved in: "+h.folder;
  $("h-body").innerHTML=h.runs.length?h.runs.map((r,i)=>'<tr data-i="'+i+'"><td>'+esc(r.date)+'</td><td>'+esc(r.patient_ids)+'</td><td>'+r.n_variants+'</td><td>'+(r.highest?badge(r.highest):'-')+
-  '</td><td class="hint">'+esc(r.patients.map(p=>p.id+': '+(p.ok?[...new Set(p.samples.map(s=>s.status))].join('/'):'failed')).join(' | '))+'</td></tr>').join(''):'<tr><td colspan=5 class="empty">No analyses yet.</td></tr>';
- document.querySelectorAll('#h-body tr[data-i]').forEach(tr=>tr.onclick=()=>openRun(h.runs[+tr.dataset.i],false));}
+  '</td><td class="hint">'+esc(r.patients.map(p=>p.id+': '+(p.ok?[...new Set(p.samples.map(s=>s.status))].join('/'):'failed')).join(' | '))+'</td>'+
+  '<td>'+(r.reanalysable?'<button class="b secondary small" data-re="'+i+'" title="Repeat this analysis with today\'s ClinVar and gnomAD data; reclassified variants are shown in red">Re-analyse</button>':'')+'</td></tr>').join(''):'<tr><td colspan=6 class="empty">No analyses yet.</td></tr>';
+ document.querySelectorAll('#h-body tr[data-i]').forEach(tr=>tr.onclick=e=>{if(e.target.dataset.re!==undefined)return;openRun(h.runs[+tr.dataset.i],false);});
+ document.querySelectorAll('#h-body button[data-re]').forEach(b=>b.onclick=async e=>{e.stopPropagation();const r=h.runs[+b.dataset.re];
+  b.disabled=true;b.textContent="Re-analysing...";
+  try{const d=await post("/reanalyse",{run:r.name});if(!d.ok){alert("Re-analysis failed: "+d.error);return;}await openRun(d,true);}
+  catch(err){alert("Re-analysis failed: "+err);}finally{b.disabled=false;b.textContent="Re-analyse";}});}
 </script></body></html>"""
 
 from .paths import app_path  # noqa: E402
@@ -850,7 +858,11 @@ def _run_summary(folder, name):
     highest = next((c for c in CLASS_ORDER if c in allc), None)
     ids = [p["id"] for p in patients]
     title = (ids[0] if len(ids) == 1 else f"{len(ids)} patients") + f" - {date}"
+    reanalysable = False
+    if os.path.isfile(rs):
+        reanalysable = bool(meta.get("settings"))
     return {"ok": True, "name": name, "base": base, "folder": os.path.abspath(folder), "date": date,
+            "reanalysable": reanalysable,
             "patients": patients, "cohort": cohort, "n_patients": len(patients), "families": families,
             "n_variants": sum(p["n_variants"] for p in patients), "highest": highest, "title": title,
             "patient_ids": ", ".join(ids)}
@@ -1050,6 +1062,11 @@ def make_handler(state, base_url):
                         state["results_dir"] = set_results_dir(data["results_dir"])
                     os.makedirs(state["results_dir"], exist_ok=True)
                     return self._json(run_payload(data, state["results_dir"]))
+                if path == "/reanalyse":
+                    from .cohort import reanalyse_run
+                    d = run_dir(data.get("run"))
+                    summ = reanalyse_run(d, state["results_dir"])
+                    return self._json(_run_summary(os.path.join(state["results_dir"], summ["name"]), summ["name"]))
                 if path == "/settings":
                     state["results_dir"] = set_results_dir(data.get("results_dir"))
                     return self._json({"ok": True, "results_dir": state["results_dir"]})

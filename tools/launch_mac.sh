@@ -25,6 +25,8 @@ if [ ! -x .venv/bin/python ]; then
       || note "Native window component not installed - a Chrome/Edge app window will be used (details: $LOG)."
     .venv/bin/python -m pip install --quiet --disable-pip-version-check biopython >>"$LOG" 2>&1 \
       || echo "Biopython not installed (optional - the built-in aligner is used)." >>"$LOG"
+    .venv/bin/python -m pip install --quiet --disable-pip-version-check matplotlib >>"$LOG" 2>&1 \
+      || echo "matplotlib not installed (optional - benchmark figures)." >>"$LOG"
     touch .venv/.window_checked
   else
     note "Could not create local environment - using system Python."

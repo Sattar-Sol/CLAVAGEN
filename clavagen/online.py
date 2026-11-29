@@ -40,6 +40,7 @@ CACHE_DAYS = 30
 UA = f"CLAVAGEN/{__version__} (clinical decision support; python-urllib)"
 
 _last_ncbi = [0.0]
+_last_gnomad = [0.0]
 _dead_hosts = {}  # host -> reason; hosts that could not be reached in this session
 _SSL = [None]
 
@@ -117,6 +118,11 @@ def http(url, data=None, headers=None, timeout=30, use_cache=True, kind="json"):
         if wait > 0:
             time.sleep(wait)
         _last_ncbi[0] = time.time()
+    if url.startswith(GNOMAD):  # the gnomAD API is rate-limited: space requests out
+        wait = 1.0 - (time.time() - _last_gnomad[0])
+        if wait > 0:
+            time.sleep(wait)
+        _last_gnomad[0] = time.time()
     hdr = {"User-Agent": UA, "Accept": "application/json" if kind == "json" else "*/*"}
     hdr.update(headers or {})
     body = None
@@ -139,7 +145,7 @@ def http(url, data=None, headers=None, timeout=30, use_cache=True, kind="json"):
         except urllib.error.HTTPError as e:
             last = e
             if e.code in (429, 500, 502, 503, 504):
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep((10.0 if url.startswith(GNOMAD) and e.code == 429 else 1.5) * (attempt + 1))
                 continue
             break
         except (urllib.error.URLError, OSError) as e:  # network down, DNS, SSL, proxy refusal, timeout
@@ -376,24 +382,55 @@ def _walk(o):
             yield from _walk(v)
 
 
+# gnomAD v4 genetic ancestry groups. grpmax (the "popmax" of earlier releases) is taken over the non-bottlenecked
+# groups only; Amish, Ashkenazi Jewish, Finnish, Middle Eastern and "remaining" are excluded (gnomAD definition,
+# used by ClinGen SVI for BA1/BS1).
+GRPMAX_GROUPS = ("afr", "amr", "eas", "nfe", "sas")
+GROUP_NAMES = {"afr": "African/African American", "amr": "Admixed American", "eas": "East Asian",
+               "nfe": "non-Finnish European", "sas": "South Asian", "asj": "Ashkenazi Jewish", "fin": "Finnish",
+               "mid": "Middle Eastern", "ami": "Amish", "oth": "remaining", "remaining": "remaining"}
+_POPKEY = re.compile(r"^(gnomad[eg])_([a-z]+)$")
+
+
+def grpmax(pops):
+    """{'gnomade_nfe': 0.01, ...} -> (af, 'nfe', 'exomes') over the non-bottlenecked groups, or (None, '', '')."""
+    best = (None, "", "")
+    for k, v in (pops or {}).items():
+        m = _POPKEY.match(k)
+        if m and m.group(2) in GRPMAX_GROUPS and (best[0] is None or v > best[0]):
+            best = (v, m.group(2), "exomes" if m.group(1) == "gnomade" else "genomes")
+    return best
+
+
 def parse_vep_record(rec, alt=None, transcript=None):
-    """Extract gnomAD AF, ClinVar significance and predictor scores from one VEP result."""
+    """Extract gnomAD AF (overall and per genetic ancestry group), ClinVar significance and predictor scores
+    from one VEP result."""
     out = {}
     afs = {}
+    pops = {}
     for cv in rec.get("colocated_variants", []) or []:
         freqs = cv.get("frequencies") or {}
         alleles = [alt] if alt and alt in freqs else list(freqs)
         for al in alleles:
             for k, v in (freqs.get(al) or {}).items():
-                if k in ("gnomade", "gnomadg", "gnomad") and isinstance(v, (int, float)):
+                if not isinstance(v, (int, float)):
+                    continue
+                if k in ("gnomade", "gnomadg", "gnomad"):
                     afs[k] = max(afs.get(k, 0), float(v))
+                elif _POPKEY.match(k):
+                    pops[k] = max(pops.get(k, 0), float(v))
         if cv.get("clin_sig"):
             out["clinvar_vep"] = ",".join(cv["clin_sig"])
         if cv.get("id", "").startswith("rs"):
             out["rsid"] = cv["id"]
-    if afs:
-        out["af"] = max(afs.values())
+    if afs or pops:
+        out["af"] = max(list(afs.values()) or [0.0])
         out["af_detail"] = afs
+    if pops:
+        out["af_pops"] = pops
+        g, grp, ds = grpmax(pops)
+        if g is not None:
+            out["grpmax_af"], out["grpmax_group"], out["grpmax_dataset"] = g, grp, ds
     if rec.get("seq_region_name") and rec.get("start") is not None:
         out["_loc"] = (str(rec["seq_region_name"]), int(rec["start"]), str(rec.get("allele_string", "")),
                        int(rec.get("strand") or 1))
@@ -525,8 +562,11 @@ def mappable(c, m):
     return bool(re.match(r"^c\.[-*]?\d", c))
 
 
-def vep_lookup(hgvs_list, transcript=None):
-    """hgvs_list: ['NM_000518.5:c.20A>T', ...] -> {hgvs: parsed dict}."""
+def vep_lookup(hgvs_list, transcript=None, faf_min=None):
+    """hgvs_list: ['NM_000518.5:c.20A>T', ...] -> {hgvs: parsed dict}.
+
+    faf_min: also look up the gnomAD filtering allele frequency (FAF95, grpmax) for variants whose grpmax AF is
+    above this value (FAF can only lower a frequency, so below the BS1 threshold it cannot change BA1/BS1)."""
     res = {}
     for i in range(0, len(hgvs_list), 50):
         chunk = hgvs_list[i:i + 50]
@@ -547,9 +587,147 @@ def vep_lookup(hgvs_list, transcript=None):
         _add_revel(res, transcript)
     except OnlineError:
         pass  # REVEL is optional; PP3/BP4 then fall back as before
+    if faf_min is not None:
+        _add_faf(res, faf_min)
     for r in res.values():
         r.pop("_loc", None)
     return res
+
+
+def _gnomad_id(loc):
+    """VEP location (chrom, start, input-strand alleles, strand) -> gnomAD variant id '12-102840479-G-A' for a
+    single-nucleotide change, else None (indels need the preceding base, which VEP does not give)."""
+    if not loc:
+        return None
+    chrom, start, al, strand = loc
+    al = al.split("/")
+    if len(al) != 2 or len(al[0]) != 1 or len(al[1]) != 1 or not set(al) <= set(_COMP):
+        return None
+    ref, alt = (al if strand != -1 else [_COMP[a] for a in al])
+    return f"{chrom}-{start}-{ref}-{alt}"
+
+
+FAF_QUERY = "v{i}: variant(variantId: \"{vid}\", dataset: gnomad_r4) {{ exome {{ faf95 {{ popmax popmax_population }} }} " \
+            "genome {{ faf95 {{ popmax popmax_population }} }} }}"
+
+
+def fetch_faf(variant_ids):
+    """{gnomAD variant id: {'faf95': x, 'group': 'nfe', 'dataset': 'exomes'} | None (not in gnomAD)}.
+
+    FAF95 is the lower bound of the 95% confidence interval of the allele frequency in the group with the highest
+    such bound (grpmax), as shown in the gnomAD browser and recommended by ClinGen SVI for BA1/BS1. The higher of
+    the exome and genome values is used. Raises OnlineError if the API cannot be reached."""
+    out = {}
+    ids = list(dict.fromkeys(variant_ids))
+    for i in range(0, len(ids), 20):
+        chunk = ids[i:i + 20]
+        q = "{ " + " ".join(FAF_QUERY.format(i=k, vid=v) for k, v in enumerate(chunk)) + " }"
+        js = http(GNOMAD, data={"query": q}) or {}
+        if not js.get("data") and js.get("errors"):
+            msgs = "; ".join(str(e.get("message")) for e in js["errors"][:2])
+            if not any("not found" in str(e.get("message", "")).lower() for e in js["errors"]):
+                raise OnlineError(f"gnomAD API: {msgs}")
+        data = js.get("data") or {}
+        for k, vid in enumerate(chunk):
+            d = data.get(f"v{k}")
+            if not d:
+                out[vid] = None
+                continue
+            best = None
+            for ds in ("exome", "genome"):
+                f = ((d.get(ds) or {}).get("faf95") or {})
+                if f.get("popmax") is not None and (best is None or f["popmax"] > best["faf95"]):
+                    best = {"faf95": float(f["popmax"]), "group": str(f.get("popmax_population") or ""),
+                            "dataset": ds + "s"}
+            out[vid] = best or {"faf95": 0.0, "group": "", "dataset": ""}
+    return out
+
+
+def _add_faf(res, faf_min):
+    todo = {}
+    for h, r in res.items():
+        g = r.get("grpmax_af") if r.get("grpmax_af") is not None else r.get("af")
+        if g is None or g <= faf_min:
+            continue
+        vid = _gnomad_id(r.get("_loc"))
+        if vid:
+            todo.setdefault(vid, []).append(h)
+        else:
+            r["faf_note"] = "FAF95 not looked up (indel or position unknown)"
+    if not todo:
+        return
+    try:
+        faf = fetch_faf(list(todo))
+    except OnlineError as e:
+        for hs in todo.values():
+            for h in hs:
+                res[h]["faf_note"] = f"FAF95 lookup failed ({e})"
+        return
+    for vid, hs in todo.items():
+        f = faf.get(vid)
+        for h in hs:
+            if f is None:
+                res[h]["faf_note"] = "FAF95 not available (variant not found by the gnomAD API)"
+            else:
+                res[h].update({"faf95": f["faf95"], "faf95_group": f["group"], "faf95_dataset": f["dataset"],
+                               "gnomad_id": vid})
+
+
+# ------------------------------------------------------------------ MANE
+LOOKUP = "https://rest.ensembl.org/lookup/symbol/homo_sapiens/"
+
+
+def parse_mane(js):
+    """Ensembl lookup (expand=1, mane=1) -> {'select': 'NM_...', 'plus_clinical': ['NM_...'], 'ensembl': {...}}."""
+    out = {"select": None, "plus_clinical": [], "ensembl": {}}
+
+    def walk(o):
+        if isinstance(o, dict):
+            typ = str(o.get("type") or "").lower().replace(" ", "_")
+            rs = o.get("refseq_match")
+            if rs and "mane" in typ:
+                if "plus" in typ:
+                    if rs not in out["plus_clinical"]:
+                        out["plus_clinical"].append(rs)
+                else:
+                    out["select"] = rs
+                if o.get("id"):
+                    out["ensembl"][rs] = f"{o['id']}.{o['version']}" if o.get("version") else o["id"]
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(js)
+    return out
+
+
+def fetch_mane(gene):
+    return parse_mane(http(LOOKUP + urllib.parse.quote(gene) + "?" +
+                           _q({"expand": 1, "mane": 1, "content-type": "application/json"})))
+
+
+def mane_status(transcript, mane):
+    """Label a RefSeq transcript against the gene's MANE transcripts:
+    ('MANE Select' | 'MANE Plus Clinical' | 'not MANE' | 'unknown', text)."""
+    if not transcript:
+        return "unknown", "Transcript not known."
+    if not mane or not (mane.get("select") or mane.get("plus_clinical")):
+        return "unknown", "MANE status could not be determined (Ensembl lookup unavailable)."
+    base = transcript.split(".")[0]
+    sel = mane.get("select")
+    if sel and sel.split(".")[0] == base:
+        txt = f"{transcript} is the MANE Select transcript"
+        if sel != transcript:
+            txt += f" (current MANE version {sel})"
+        return "MANE Select", txt + "."
+    for pc in mane.get("plus_clinical") or []:
+        if pc.split(".")[0] == base:
+            return "MANE Plus Clinical", (f"{transcript} is a MANE Plus Clinical transcript"
+                                          + (f" (MANE Select: {sel})" if sel else "") + ".")
+    return "not MANE", (f"{transcript} is not a MANE transcript" + (f"; MANE Select is {sel}" if sel else "")
+                        + ". Check that this transcript is appropriate for reporting (HGVS names and evidence may "
+                        "differ from the MANE Select transcript).")
 
 
 _COMP = {"A": "T", "C": "G", "G": "C", "T": "A"}
@@ -636,7 +814,7 @@ def detect_gene_and_transcript(ref_record, ctx, resolve=True, log=None):
     return gene, tx
 
 
-def auto_annotation(gene, transcript=None, log=None, sources=("clinvar", "refseq", "uniprot", "gnomad")):
+def auto_annotation(gene, transcript=None, log=None, sources=("clinvar", "mane", "refseq", "uniprot", "gnomad")):
     """Build an annotation dict for a gene from public databases. Never raises."""
     log = log or (lambda *_: None)
     ann = {"gene": gene, "_online": {"retrieved": _dt.datetime.now().isoformat(timespec="seconds"),
@@ -651,7 +829,20 @@ def auto_annotation(gene, transcript=None, log=None, sources=("clinvar", "refseq
             log(f"ClinVar: {len(known)} pathogenic/likely pathogenic variants")
         except Exception as e:
             meta["errors"].append(f"ClinVar: {e}")
-    # transcript: given, else most common in ClinVar titles (usually MANE Select)
+    if "mane" in sources:
+        try:
+            mane = fetch_mane(gene)
+            if mane.get("select") or mane.get("plus_clinical"):
+                ann["mane"] = mane
+                meta["sources"].append("Ensembl MANE: Select " + (mane.get("select") or "-")
+                                       + (", Plus Clinical " + ", ".join(mane["plus_clinical"])
+                                          if mane.get("plus_clinical") else ""))
+        except Exception as e:
+            meta["errors"].append(f"Ensembl MANE lookup: {e}")
+    # transcript: given, else MANE Select, else the most common in ClinVar titles
+    if not transcript and (ann.get("mane") or {}).get("select"):
+        transcript = ann["mane"]["select"]
+        log(f"Transcript: {transcript} (MANE Select)")
     if not transcript and known:
         transcript = Counter(k["transcript"] for k in known if k.get("transcript")).most_common(1)[0][0]
     if transcript:
@@ -856,6 +1047,26 @@ def check_connection():
             out.append((name, True, "OK"))
         except Exception as e:
             out.append((name, False, str(e).split(": ", 1)[-1]))
+    # the data CLAVAGEN reads, not only the servers: HBB c.20A>T (rs334, chr11:5227002 T>A on GRCh38)
+    try:
+        r = vep_lookup(["NM_000518.5:c.20A>T"], "NM_000518.5").get("NM_000518.5:c.20A>T") or {}
+        ok = r.get("grpmax_af") is not None
+        out.append(("gnomAD per-population AF (VEP)", ok,
+                    f"HBB c.20A>T grpmax AF {r['grpmax_af']:.4g} ({r['grpmax_group']}, {r['grpmax_dataset']})" if ok
+                    else "per-population frequencies not returned"))
+    except Exception as e:
+        out.append(("gnomAD per-population AF (VEP)", False, str(e).split(": ", 1)[-1]))
+    try:
+        f = fetch_faf(["11-5227002-T-A"]).get("11-5227002-T-A")
+        out.append(("gnomAD FAF95 (grpmax)", bool(f and f["faf95"] > 0),
+                    f"HBB c.20A>T FAF95 {f['faf95']:.4g} ({f['group']}, {f['dataset']})" if f else "variant not found"))
+    except Exception as e:
+        out.append(("gnomAD FAF95 (grpmax)", False, str(e).split(": ", 1)[-1]))
+    try:
+        m = fetch_mane("HBB")
+        out.append(("Ensembl MANE", bool(m.get("select")), f"HBB MANE Select {m.get('select') or 'not returned'}"))
+    except Exception as e:
+        out.append(("Ensembl MANE", False, str(e).split(": ", 1)[-1]))
     try:
         import certifi  # noqa: F401
         out.append(("Certificates", True, "certifi installed"))

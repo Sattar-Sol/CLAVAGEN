@@ -23,7 +23,8 @@ TSV_COLS = ["id", "query_id", "ref_id", "gene", "mol_type", "kind", "ref_pos", "
             "classification", "classification_basis", "acmg_classification", "clinvar_classification",
             "clinvar_stars", "clinvar_review", "clinvar_source", "nucleotide_inferred",
             "vus_subtier", "points", "points_classification", "rule", "criteria_met",
-            "database_assertions", "interpretation"]
+            "database_assertions", "interpretation", "grpmax_af", "grpmax_group", "faf95", "faf95_group",
+            "transcript_mane", "review_flags"]
 
 
 def _safe(s):
@@ -226,6 +227,8 @@ def write_markdown(results, path):
                  + (f", CDS coverage {s['qc'].get('cds_coverage_pct')}%" if s['qc'].get('cds_coverage_pct') is not None else ""))
         for w in s["qc"].get("warnings", []) + s["qc"].get("notes", []):
             L.append(f"- QC: {w}")
+        if c.get("review_flags"):
+            L += ["", "### 🔴 Expert check before reporting", ""] + [f"- 🔴 {x}" for x in c["review_flags"]]
         L += ["", "### Interpretation", ""] + [f"- {x}" for x in c["interpretation"]]
         if c["diseases"]:
             L += ["", "### Associated condition(s)", ""]
@@ -236,7 +239,16 @@ def write_markdown(results, path):
                     L.append(f"  - Key features: {', '.join(d['features'])}")
         for v in s["variants"]:
             L += ["", f"### {v['id']}: {v['hgvs_c_full'] or ''} {v['hgvs_p'] or ''}".rstrip(), ""]
+            for f in v.get("review_flags") or []:
+                L.append(f"- 🔴 **Expert check:** {f}")
+            if v.get("review_flags"):
+                L.append("")
             L.append(v["interpretation"])
+            L.append("")
+            if "reclassification" in v:
+                from .history import change_text
+                L += [f"*Since last analysis:* {change_text(v.get('reclassification'), v['classification'])}", ""]
+            L.append(f"*Population:* {_pop_text(v)}  |  *Transcript:* {v.get('transcript_mane') or '-'}")
             L.append("")
             L.append("| Criterion | Status | Strength | Source | Rationale |")
             L.append("|---|---|---|---|---|")
@@ -351,6 +363,27 @@ def _genotype_box(c):
             f"<span class='muted'>Allele types: {escape(gt['allele_types'])}</span><br>{alle}</div>")
 
 
+def _pop_text(v):
+    if v.get("population_af") is None:
+        return "not found / not supplied"
+    parts = [f"overall {v['population_af']:.4g}"]
+    if v.get("grpmax_af") is not None:
+        parts.append(f"grpmax {v['grpmax_af']:.4g}" + (f" ({v.get('grpmax_group')}, {v.get('grpmax_dataset')})"
+                                                       if v.get("grpmax_group") else ""))
+    if v.get("faf95") is not None:
+        parts.append(f"FAF95 {v['faf95']:.4g} ({v.get('faf95_group') or '-'}, {v.get('faf95_dataset') or '-'})")
+    elif v.get("faf_note"):
+        parts.append(v["faf_note"])
+    return "; ".join(parts) + f" ({v.get('population_source') or ''})"
+
+
+def _check_box(flags, title="Expert check"):
+    if not flags:
+        return ""
+    return (f"<div class='checkbox'><b>&#9888; {escape(title)}</b><ul>"
+            + "".join(f"<li>{escape(f)}</li>" for f in flags) + "</ul></div>")
+
+
 def write_html(results, path):
     m = results["meta"]
     rows = []
@@ -362,13 +395,15 @@ def write_html(results, path):
             f'<td><span class="dot" style="background:{cons_color(v["consequence"])}"></span>{escape(v["consequence_label"])}</td>'
             f'<td>{escape(v["zygosity_short"])}</td>'
             f'<td>{_badge(v["classification"], " - " + v["vus_subtier"] if v["vus_subtier"] else "")}'
-            f'{_basis_tag(v)}</td>'
+            f'{_basis_tag(v)}'
+            + (f'<div class="check small">&#9888; expert check ({len(v["review_flags"])})</div>' if v.get("review_flags") else '')
+            + f'</td>'
             f'<td>{v["points"]}</td><td class="mono small">{escape(", ".join(v["criteria_met"]) or "-")}</td></tr>')
     sections = []
     for si, s in enumerate(results["samples"]):
         c = s["clinical"]
         st = s["alignment"].stats
-        qc_items = "".join(f"<li class='warn'>{escape(w)}</li>" for w in s["qc"].get("warnings", []))
+        qc_items = "".join(f"<li class='check'>{escape(w)}</li>" for w in s["qc"].get("warnings", []))
         qc_items += "".join(f"<li>{escape(w)}</li>" for w in s["qc"].get("notes", []))
         dis = "".join(
             f"<div class='dis'><b>{escape(d['name'])}</b> <span class='muted'>({escape(d.get('inheritance', ''))}"
@@ -387,7 +422,8 @@ def write_html(results, path):
                      ("Codon", v.get("codon_change") or "-"), ("Amino-acid change", v.get("aa_change") or "-"),
                      ("BLOSUM62 / Grantham", f"{v.get('blosum62', '-')} / {v.get('grantham', '-')} ({v.get('grantham_category', '-')})"),
                      ("Property change", v.get("aa_property_change", "-")),
-                     ("Population AF", f"{v['population_af']} ({v.get('population_source') or ''})" if v.get("population_af") is not None else "not found / not supplied"),
+                     ("Population AF", _pop_text(v)),
+                     ("Transcript", v.get("transcript_mane") or "-"),
                      ("In silico", ", ".join(f"{k}={val}" for k, val in v.get("insilico", {}).items()) or "-"),
                      ("Domains", ", ".join(d["name"] for d in v.get("domains", [])) or "-"),
                      ("Database", "; ".join(v.get("database_assertions", [])) or "-"),
@@ -399,6 +435,9 @@ def write_html(results, path):
                      ("Points framework", f"{v['points']} -> {v['points_classification']}")]
             if v.get("notes"):
                 facts.append(("Notes", " | ".join(v["notes"])))
+            if "reclassification" in v:
+                from .history import change_text
+                facts.append(("Since last analysis", change_text(v.get("reclassification"), v["classification"])))
             if v.get("conservation"):
                 cv = v["conservation"]
                 facts.append(("Conservation", f"{cv['ref_identity'] * 100:.0f}% of {cv['n_orthologs']} orthologs; column {cv['column']}"))
@@ -407,7 +446,7 @@ def write_html(results, path):
                 f"<div class='vcard' id='{v['id']}' data-class='{escape(v['classification'])}' "
                 f"style='border-left-color:{ACMG_COLORS.get(v['classification'], '#999')}'>"
                 f"<h4>{v['id']} <span class='mono'>{escape(v['hgvs_c_full'] or '')} {escape(v['hgvs_p'] or '')}</span> "
-                f"{_badge(v['classification'])}</h4><p>{escape(v['interpretation'])}</p>"
+                f"{_badge(v['classification'])}</h4>{_check_box(v.get('review_flags'))}<p>{escape(v['interpretation'])}</p>"
                 + (f"<div class='trace'>{v['trace_svg']}</div>" if v.get("trace_svg") else "") +
                 f"<div class='grid'><table class='facts'>{fact_html}</table>"
                 f"<table class='crit'><tr><th>Criterion</th><th>Status</th><th>Strength</th><th>Pts</th><th>Source</th><th>Rationale</th></tr>"
@@ -425,6 +464,7 @@ def write_html(results, path):
  <div><span class="muted">CDS coverage</span><b>{s['qc'].get('cds_coverage_pct', '-')}%</b></div>
  {"<div><span class='muted'>ACMG SF</span><b>Yes</b></div>" if c['acmg_sf_gene'] else ""}
 </div>
+{_check_box(c.get('review_flags'), 'Expert check before reporting')}
 <h3>Clinical interpretation</h3><ul>{''.join(f'<li>{escape(x)}</li>' for x in c['interpretation'])}</ul>
 <h3>Associated condition(s)</h3>{dis}
 <h3>Recommendations</h3><ul>{''.join(f'<li>{escape(x)}</li>' for x in c['recommendations'])}</ul>
@@ -470,6 +510,8 @@ pre.aln .gap,span.gap{{background:#64748b;color:#fff}} pre.aln .sim{{background:
 .vcard h4{{margin:2px 0 6px}} .grid{{display:grid;grid-template-columns:minmax(280px,1fr) 2fr;gap:14px;align-items:start}}
 .facts th{{width:42%;font-weight:600}} tr.not_met td,tr.not_evaluated td{{color:var(--muted)}}
 tr.met td:first-child{{font-weight:700}} li.warn{{color:#b45309}}
+.check{{color:#c00000}} .checkbox{{border:2px solid #c00000;background:#fff5f5;color:#c00000;border-radius:8px;padding:8px 14px;margin:10px 0}}
+.checkbox b{{display:block;margin-bottom:4px}} .checkbox ul{{margin:0;padding-left:18px}}
 .dis{{background:var(--bg);padding:8px 12px;border-radius:8px;margin:6px 0;font-size:14px}}
 .filters button{{border:1px solid var(--line);background:#fff;padding:4px 10px;border-radius:14px;margin-right:4px;cursor:pointer}}
 .filters button.on{{background:#13294b;color:#fff}}
@@ -494,7 +536,8 @@ DNA +2/-3, gap 5/2; protein BLOSUM62, gap 11/1). Indels are normalised to the mo
 in DNA queries are called as heterozygous. Consequences follow Sequence Ontology terms. Criteria were combined with the
 ACMG/AMP 2015 rules (Table 5) with ClinGen SVI modifications; the Tavtigian points total is shown for comparison.</p>
 <table><tr><th>Role</th><th>ID</th><th>Type</th><th>Length</th><th>SHA-256</th></tr>{inputs}</table>
-<p class="disc">{escape(DISCLAIMER)}</p></section>
+<p class="disc"><span class="check">&#9888; Red boxes and text mark points a clinical genetics specialist should
+check before reporting.</span> {escape(DISCLAIMER)}</p></section>
 </main>
 <script>
 document.querySelectorAll('.filters button').forEach(b=>b.onclick=()=>{{

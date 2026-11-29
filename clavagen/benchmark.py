@@ -358,6 +358,12 @@ def run_benchmark(records, out_dir, flank=150, max_n=None, seed=7, genes=None, l
                            tool_codes=sorted({c.split("_")[0] for c in v["criteria_met"]}), status="ok",
                            tool_criteria=parse_criteria(" ".join(v["criteria_met"])), points=v.get("points"))
                 row["population_af"] = v.get("population_af")
+                row["grpmax_af"] = v.get("grpmax_af")
+                row["faf95"] = v.get("faf95")
+                row["transcript_mane"] = v.get("transcript_mane", "")
+                # the simulated reads carry one allele, so every variant looks homozygous: not counted here
+                row["expert_check_flags"] = len([f for f in v.get("review_flags") or []
+                                                 if not f.startswith("Apparently homozygous")])
                 row["revel"] = (v.get("insilico") or {}).get("REVEL")
                 row["spliceai"] = (v.get("insilico") or {}).get("SpliceAI")
                 row["hgvs_p"] = v.get("hgvs_p", "")
@@ -475,7 +481,8 @@ def summarise(results, meta=None, seed=7):
 TSV_COLUMNS = ["gene", "transcript", "hgvs_c", "hgvs_p", "variant_type", "expert_class", "tool_class", "agree_5class",
                "agree_3tier", "expert_codes", "tool_codes", "expert_criteria", "tool_criteria", "points",
                "expert_computable_class", "disagreement", "tool_only_codes", "expert_only_codes", "strength_differences",
-               "expert_noncomputable_codes", "population_af", "revel", "spliceai", "vep_resolved", "lookup_transcript", "panel", "disease",
+               "expert_noncomputable_codes", "population_af", "grpmax_af", "faf95", "transcript_mane",
+               "expert_check_flags", "revel", "spliceai", "vep_resolved", "lookup_transcript", "panel", "disease",
                "moi", "caid", "clinvar_id", "seconds", "status", "note"]
 
 
@@ -596,8 +603,12 @@ def _write_methods(summary, out_dir, _ci, _kci):
         f"For each variant a patient sequence (variant +/- {run.get('flank', 150)} nt) was generated from the RefSeq "
         f"transcript and analysed with {summary['software']} exactly as user input: alignment to the transcript, "
         "variant calling, HGVS normalisation and automated ACMG/AMP classification with the ClinGen SVI refinements. "
-        "Population frequencies (gnomAD v4 exomes and genomes) and in-silico scores (REVEL, SpliceAI) were obtained "
-        "through the Ensembl VEP REST service; variants described on an older RefSeq version were looked up on the "
+        "Population frequencies (gnomAD v4 exomes and genomes, overall and per genetic ancestry group) and in-silico "
+        "scores (REVEL, SpliceAI) were obtained through the Ensembl VEP REST service. Following ClinGen SVI, BA1 and "
+        "BS1 were evaluated on the grpmax filtering allele frequency (FAF95, gnomAD GraphQL API; single-nucleotide "
+        "variants above the BS1 threshold) or, where FAF95 was unavailable, on the grpmax allele frequency, and PM2 on "
+        "the overall allele frequency (a higher grpmax frequency was flagged for review); grpmax excludes bottlenecked groups (Amish, Ashkenazi Jewish, Finnish, Middle "
+        "Eastern, remaining). Variants described on an older RefSeq version were looked up on the "
         "current version when the coding sequence length was unchanged. To avoid information leakage, the "
         "ClinVar-reported classification was not used, the variant's own ClinVar records were excluded "
         "(leave-one-out), and gene-level evidence derived from ClinVar (mutational hotspots, loss-of-function "
@@ -634,7 +645,10 @@ def _write_methods(summary, out_dir, _ci, _kci):
            f"gene-specific rules of the expert panels.", ""] if st.get("with_clinical_evidence") else []),
         f"Evidence coverage: gnomAD frequency for {ci(cov['population_af'])} of variants, REVEL for "
         f"{ci(cov['revel_missense'])} of missense variants; {cov['old_transcript_remapped']['k']} variants were looked up "
-        f"on a newer transcript version.",
+        f"on a newer transcript version."
+        + (f" Per-group (grpmax) frequency for {ci(cov['grpmax_af'])} and FAF95 for {cov['faf95']['k']} variants; "
+           f"{ci(cov['mane_select'])} of variants were described on the MANE Select transcript; "
+           f"{ci(cov['expert_check'])} carried at least one expert-check flag." if cov.get("grpmax_af") else ""),
         "", f"Run: {run.get('started', '')} to {run.get('finished', '')} ({run.get('run_seconds', 0) // 60} min)"
         + (f", Python {run['python']} on {run.get('platform', '')}" if run.get("python") else "")
         + f"; Ensembl release {run.get('ensembl_release') or 'n/a'}.",

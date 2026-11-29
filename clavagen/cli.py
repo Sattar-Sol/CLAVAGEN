@@ -133,6 +133,39 @@ TEMPLATE = {
 }
 
 
+def cmd_simulate(args):
+    from .simulate import DEFAULT_GENES, score, simulate
+    genes = [g.strip() for g in args.genes.split(",")] if args.genes else list(DEFAULT_GENES)
+    rows = simulate(args.outdir, n=args.n, genes=genes, seed=args.seed, log=lambda m: print("  ", m))
+    out = os.path.abspath(args.outdir)
+    print(f"\n{len(rows)} simulated patients in {out}:")
+    print("   patients.csv     - import into the app (section 4: Import patient list) or use with 'clavagen cohort'")
+    print("   references.txt   - add these transcripts to the reference list (section 1)")
+    print("   answer_key.tsv   - what was planted; score with: clavagen simulate-score " + args.outdir + " <results folder>")
+    if args.run:
+        from .cohort import read_patient_table, run_cohort
+        refs = [x.strip() for x in open(os.path.join(out, "references.txt")) if x.strip()]
+        print("\nRunning the analysis...")
+        summ = run_cohort(read_patient_table(os.path.join(out, "patients.csv")), refs, os.path.join(out, "results"),
+                          online=not args.offline, run_name="simulation", log=lambda m: None)
+        res = os.path.join(out, "results", summ["name"])
+        _print_sim(score(out, res), res)
+
+
+def _print_sim(s, res):
+    pc = lambda a, b: f"{a}/{b} ({100 * a / b:.0f}%)" if b else "-"   # noqa: E731
+    print(f"\nVariants found:      {pc(s['found'], s['analysed'])}")
+    print(f"Exact HGVS name:     {pc(s['exact_hgvs'], s['analysed'])}")
+    print(f"Zygosity correct:    {pc(s['zygosity_correct'], s['found'])}")
+    print(f"Extra calls:         {s['extra_calls']}")
+    print(f"Details: {os.path.join(res, 'simulation_score.md')} and simulation_score.tsv")
+
+
+def cmd_simulate_score(args):
+    from .simulate import score
+    _print_sim(score(args.sim_folder, args.results_folder), args.results_folder)
+
+
 def cmd_evidence_template(args):
     out = args.output or "clavagen_evidence_template.json"
     with open(out, "w") as fh:
@@ -236,6 +269,29 @@ def cmd_cohort(args):
     print("  cohort_summary.html / cohort_summary.tsv + one sub-folder per patient")
     for e in summ["patients"]:
         print(f"  {'OK ' if e['ok'] else 'ERR'} {e['id']}" + ("" if e["ok"] else f": {e.get('error')}"))
+    _print_changes(summ, folder)
+
+
+def _print_changes(summ, folder):
+    import csv
+    changed = []
+    with open(os.path.join(folder, "cohort_summary.tsv")) as fh:
+        for r in csv.DictReader(fh, delimiter="\t"):
+            if (r.get("change_since_last_analysis") or "").startswith("CHANGED"):
+                changed.append(r)
+    print(f"  {len(changed)} variant(s) reclassified since the previous analysis" + (":" if changed else "."))
+    for r in changed:
+        print(f"    {r['patient_id']}: {r['gene']} {r['hgvs_c']} - {r['change_since_last_analysis']}")
+
+
+def cmd_reanalyse(args):
+    from .cohort import reanalyse_run
+    summ = reanalyse_run(args.run_folder, args.outdir, log=lambda m: print("  ", m), fresh=not args.use_cache)
+    base = args.outdir or os.path.dirname(os.path.abspath(args.run_folder))
+    folder = os.path.join(os.path.abspath(base), summ["name"])
+    print(f"\nRe-analysed {len(summ['patients'])} patient(s) with today's online data. Results: {folder}")
+    _print_changes(summ, folder)
+    print("  Changes and points to check are shown in red in cohort_summary.html and each report.html.")
 
 
 def cmd_benchmark(args):
@@ -244,6 +300,13 @@ def cmd_benchmark(args):
     import platform
     import sys
     from .benchmark import EREPO_URL, load_erepo, run_benchmark
+    if not getattr(args, "no_figures", False):
+        try:
+            import matplotlib  # noqa: F401
+        except ImportError:
+            print("NOTE: matplotlib is not installed, so no figures will be drawn. To get them, stop now (Ctrl+C) and "
+                  "run: .venv/bin/python -m pip install matplotlib  - or draw them after the run with "
+                  "'clavagen benchmark-figures <output folder>'.\n")
     meta = {"command": " ".join(sys.argv), "python": platform.python_version(),
             "platform": f"{platform.system()} {platform.release()} ({platform.machine()})"}
     if args.erepo:
@@ -428,6 +491,13 @@ def main(argv=None):
                    help="Per-reference setting, e.g. NM_000454.5:inheritance=AD/AR, NM_000518.5:cds=51-494, REF:gene=HBB")
     p.add_argument("-o", "--outdir", default="clavagen_results")
     p.set_defaults(func=cmd_cohort)
+    p = sub.add_parser("reanalyse", aliases=["reanalyze"],
+                       help="Repeat a saved analysis with today's ClinVar/gnomAD data and list reclassified variants.")
+    p.add_argument("run_folder", help="A run folder made by the window or `clavagen cohort` (CLAVAGEN 1.0.3+).")
+    p.add_argument("-o", "--outdir", help="Where to write the new run (default: next to the old one).")
+    p.add_argument("--use-cache", action="store_true",
+                   help="Reuse online data cached in the last 30 days (default: fetch today's data).")
+    p.set_defaults(func=cmd_reanalyse)
     p = sub.add_parser("benchmark", help="Benchmark the ACMG engine against ClinGen Evidence Repository expert classifications.")
     p.add_argument("--erepo", help="Evidence Repository tabbed export (TSV). Omit to download it (internet needed).")
     p.add_argument("--max", type=int, default=200, help="Maximum variants (stratified sample; default 200, 0 = all).")
@@ -439,6 +509,18 @@ def main(argv=None):
     p.add_argument("--no-figures", action="store_true", help="Skip the publication figures.")
     p.add_argument("-o", "--outdir", default="clavagen_benchmark")
     p.set_defaults(func=cmd_benchmark)
+    p = sub.add_parser("simulate", help="Make a test cohort with random planted variants (and optionally run and score it).")
+    p.add_argument("-n", type=int, default=100, help="Number of simulated patients (one variant each).")
+    p.add_argument("--genes", help="Comma-separated gene symbols or RefSeq accessions (default: 10 genes).")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--run", action="store_true", help="Also analyse the simulated patients and score the calls.")
+    p.add_argument("--offline", action="store_true", help="With --run: no online annotation (calling only).")
+    p.add_argument("-o", "--outdir", default="clavagen_simulation")
+    p.set_defaults(func=cmd_simulate)
+    p = sub.add_parser("simulate-score", help="Score an analysis of a simulated cohort against its answer key.")
+    p.add_argument("sim_folder")
+    p.add_argument("results_folder", help="The run folder with one sub-folder per patient.")
+    p.set_defaults(func=cmd_simulate_score)
     p = sub.add_parser("evidence-template", help="Write an example clinical-evidence and gene-rules JSON file.")
     p.add_argument("-o", "--output")
     p.set_defaults(func=cmd_evidence_template)

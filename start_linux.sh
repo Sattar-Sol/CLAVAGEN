@@ -8,6 +8,7 @@ if [ ! -x .venv/bin/python ] && "$PY" -m venv .venv 2>/dev/null; then
   .venv/bin/python -m pip install --quiet certifi
   .venv/bin/python -m pip install --quiet pywebview || echo "(pywebview not installed - Chrome/Chromium app window will be used)"
   .venv/bin/python -m pip install --quiet biopython || echo "(Biopython not installed - optional, the built-in aligner is used)"
+  .venv/bin/python -m pip install --quiet matplotlib || echo "(matplotlib not installed - optional, benchmark figures)"
   touch .venv/.window_checked
 fi
 # window component missing: try again, at most once a day

@@ -8,7 +8,9 @@ evidence; the reference, annotation, known variants and settings are shared. Out
     cohort_summary.tsv           one row per variant, all patients
     cohort_summary.html          overview table of all patients
     <patient_id>/                full per-patient outputs (report.html, maps, alignments, ...)
-        inputs/
+        inputs/                  the patient's sequences/traces and details (used by `clavagen reanalyse`)
+    shared_inputs/               reference(s), annotation, known variants
+<results folder>/variant_history.jsonl   one line per classified variant per run (see history.py)
 """
 
 from __future__ import annotations
@@ -142,7 +144,7 @@ def _write_fasta_text(text, path, role):
 
 def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=None, strict=False,
                online=True, known=None, run_name=None, log=None, formats=None, use_clinvar=True,
-               clinvar_min_stars=0):
+               clinvar_min_stars=0, history=True):
     """Analyse every patient against the shared reference(s). Returns the run summary dict."""
     from .pipeline import Pipeline
     from .report import write_all
@@ -175,6 +177,14 @@ def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=No
                                                   item.get("id") or f"reference{k}"))
             else:
                 refs.append(item)
+    import shutil
+    for k, rf in enumerate(refs):  # keep a copy of reference files with the run (for re-analysis)
+        if not ACCESSION.fullmatch(str(rf).strip()) and os.path.isfile(rf) and \
+                os.path.dirname(os.path.abspath(rf)) != os.path.abspath(shared):
+            dst = os.path.join(shared, os.path.basename(rf))
+            if not os.path.exists(dst):
+                shutil.copyfile(rf, dst)
+            refs[k] = dst
     if annotation:
         with open(os.path.join(shared, "annotation.json"), "w") as fh:
             json.dump(annotation, fh, indent=2)
@@ -204,13 +214,10 @@ def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=No
         qs = p["query"] if isinstance(p["query"], list) else ([p["query"]] if p["query"] else [])
         for k, q in enumerate(qs, 1):
             if len(q) < 400 and os.path.isfile(q):
-                if open(q, "rb").read(4) == b"ABIF":
-                    import shutil
-                    dst = os.path.join(pdir, "inputs", os.path.basename(q))
+                dst = os.path.join(pdir, "inputs", os.path.basename(q))
+                if os.path.abspath(dst) != os.path.abspath(q):
                     shutil.copyfile(q, dst)
-                    specs.append(dst)
-                else:
-                    specs.append(q)
+                specs.append(dst)
             else:
                 specs.append(_write_fasta_text(q, os.path.join(pdir, "inputs", f"query{'' if k == 1 else k}.fa"),
                                                safe(p["id"])))
@@ -256,6 +263,11 @@ def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=No
             if m["id"] in results:
                 results[m["id"]]["family"] = fa
 
+    from . import history as _hist
+    from .review import apply as _review
+    hpath = os.path.join(out_base, _hist.FILE)
+    hist = _hist.load(hpath) if history else {}
+    run_date = _dt.datetime.now().isoformat(timespec="seconds")
     for p in patients:
         if p["id"] not in results:
             continue
@@ -263,6 +275,14 @@ def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=No
         res = results[p["id"]]
         if res.get("family"):
             _family_to_clinical(res, p)
+        if history:
+            _hist.compare(res["samples"], hist, run_name, p["id"])
+        _review(res["samples"], {k: p.get(k) for k in ("id", "sex", "age", "indication")})
+        if history:
+            try:
+                _hist.append(hpath, res["samples"], run_name, p["id"], run_date)
+            except OSError as e:
+                log(f"   ! could not update the classification history: {e}")
         write_all(res, pdir, formats or ("tsv", "vcf", "json", "md", "html", "svg", "aln"))
         entries.append({"id": p["id"], "folder": safe(p["id"]), "ok": True,
                         "family": p.get("family") or "", "relationship": p.get("relationship") or "",
@@ -277,7 +297,12 @@ def run_cohort(patients, reference, out_base, annotation=None, gene=None, cds=No
             from .report import svg_to_png
             svg_to_png(os.path.join(folder, f"family_{safe(fid)}_pedigree.svg"))
     summary = {"software": "CLAVAGEN", "version": __version__, "name": run_name,
-               "date": _dt.datetime.now().isoformat(timespec="seconds"), "online": online,
+               "date": run_date, "online": online,
+               "settings": {"references": [os.path.relpath(r, folder) if os.path.isfile(str(r)) else r for r in refs],
+                            "gene": gene, "cds": cds, "strict": strict, "online": online,
+                            "use_clinvar": use_clinvar, "clinvar_min_stars": clinvar_min_stars,
+                            "annotation": "shared_inputs/annotation.json" if annotation else None,
+                            "known": "shared_inputs/known_variants.json" if known else None},
                "patients": entries,
                "families": [_family_json(fa) for fa in fam_results.values()]}
     with open(os.path.join(folder, "run_summary.json"), "w") as fh:
@@ -336,11 +361,21 @@ def patient_summary(folder, sub):
                           "acmg": v.get("acmg_classification", v["classification"]),
                           "basis": v.get("classification_basis", ""),
                           "clinvar": v.get("clinvar_classification", ""), "stars": v.get("clinvar_stars"),
-                          "crit": ", ".join(v["criteria_met"]) or "-"} for v in vs]})
+                          "crit": ", ".join(v["criteria_met"]) or "-",
+                          "flags": v.get("review_flags") or [],
+                          "change": _change(v)} for v in vs],
+            "flags": s["clinical_summary"].get("review_flags") or []})
     pt = js["meta"].get("patient") or {}
     return {"patient": pt, "phenotypes": js["meta"].get("phenotypes", []), "samples": samples,
             "n_variants": len(allc), "highest": next((c for c in CLASS_ORDER if c in allc), None),
             "date": js["meta"]["run_date"]}
+
+
+def _change(v):
+    from .history import change_text
+    if "reclassification" not in v:
+        return ""
+    return change_text(v.get("reclassification"), v.get("classification"))
 
 
 def safe_base(s):
@@ -357,14 +392,15 @@ def write_cohort_tables(folder, summary):
         prow.append((e, ps))
         for s in ps["samples"]:
             if not s["variants"]:
-                rows.append([e["id"], s["query"], "", "", "", "", "", "No variants detected", "", "", s["status"]])
+                rows.append([e["id"], s["query"], "", "", "", "", "", "No variants detected", "", "", s["status"],
+                             " | ".join(s["flags"]), ""])
             for v in s["variants"]:
                 rows.append([e["id"], s["query"], v["gene"], v["hgvs_c_full"] or v["c"], v["p"], v["type"], v["zyg"],
-                             v["cls"], v["pts"], v["crit"], s["status"]])
+                             v["cls"], v["pts"], v["crit"], s["status"], " | ".join(v["flags"]), v["change"]])
     with open(os.path.join(folder, "cohort_summary.tsv"), "w", newline="") as fh:
         w = csv.writer(fh, delimiter="\t")
         w.writerow(["patient_id", "sequence", "gene", "hgvs_c", "hgvs_p", "type", "zygosity", "classification",
-                    "points", "criteria", "patient_result"])
+                    "points", "criteria", "patient_result", "expert_check", "change_since_last_analysis"])
         w.writerows(rows)
     trs = []
     for e, ps in prow:
@@ -377,7 +413,14 @@ def write_cohort_tables(folder, summary):
         vtxt = "<br>".join(
             f"<span class='mono'>{escape(v['c'])} {escape(v['p'])}</span> "
             f"<span class='badge' style='background:{CLASS_COLORS.get(v['cls'], '#999')}'>{escape(v['cls'])}</span>"
+            + (f" <span class='{'check' if v['change'].startswith('CHANGED') else 'muted'}'>{escape(v['change'])}</span>"
+               if v.get("change") else "")
+            + "".join(f"<div class='check'>&#9888; {escape(f)}</div>" for f in v.get("flags", [])
+                      if not f.startswith("Reclassified since"))   # already shown as CHANGED
             for v in vs) or "No variants detected"
+        vnames = tuple(f"{v['c']}: " for v in vs)
+        sflags = [f for s in ps["samples"] for f in s.get("flags", []) if not f.startswith(vnames)]
+        vtxt += "".join(f"<div class='check'>&#9888; {escape(f)}</div>" for f in dict.fromkeys(sflags))
         status = "; ".join(sorted({s["status"] for s in ps["samples"]}))
         fam_txt = (f"{escape(e.get('family', ''))}<br><span class='muted'>{escape(e.get('relationship', ''))}"
                    f"{', ' + escape(e.get('affected', '')) if e.get('affected') else ''}</span>") if e.get("family") else ""
@@ -400,12 +443,61 @@ table{{border-collapse:collapse;width:100%;font-size:13px}}td,th{{border-bottom:
 th{{background:#f3f4f6}}.badge{{color:#fff;padding:1px 7px;border-radius:9px;font-size:11px}}.mono{{font-family:Menlo,Consolas,monospace}}
 .muted{{color:#6b7280;font-size:12px}}
 .family{{border:1px solid #e5e7eb;border-radius:10px;padding:10px 16px;margin:16px 0}}li.risk{{color:#b2182b}}
-.warn{{color:#b45309}}</style></head><body>
+.warn{{color:#b45309}}.check{{color:#c00000;font-size:12px;margin-top:2px}}</style></head><body>
 <h2>Cohort summary</h2><p class="muted">CLAVAGEN v{escape(summary['version'])} | {escape(summary['date'])} |
 {len(summary['patients'])} patient(s) | online annotation: {'on' if summary['online'] else 'off'}</p>
 <table><tr><th>Patient</th><th>Family</th><th>Sex</th><th>Age</th><th>Indication / phenotype</th><th>Variants (ACMG class)</th><th>Result</th></tr>
 {''.join(trs)}</table>
-{fam_html}<p class="muted">Click a patient ID to open the full report. Decision support only - all
+{fam_html}<p class="check">&#9888; Red text marks points an expert should check before reporting.</p>
+<p class="muted">Click a patient ID to open the full report. Decision support only - all
 classifications require expert review.</p></body></html>"""
     with open(os.path.join(folder, "cohort_summary.html"), "w") as fh:
         fh.write(html)
+
+
+def reanalyse_run(folder, out_base=None, log=None, fresh=True):
+    """Repeat a saved analysis with today's online data (ClinVar, gnomAD, in-silico scores) and compare.
+
+    The new run is written next to the old one (or in out_base); changes in classification are shown in red
+    through the classification history. Needs a run made with CLAVAGEN 1.0.3 or later (settings saved).
+    fresh=True ignores the 30-day cache of online data, so the comparison uses today's databases."""
+    folder = os.path.abspath(folder)
+    with open(os.path.join(folder, "run_summary.json")) as fh:
+        old = json.load(fh)
+    st = old.get("settings")
+    if not st:
+        raise ValueError("This run was made before CLAVAGEN 1.0.3 and does not record its settings; "
+                         "run the patients again from the window or with `clavagen cohort`.")
+    refs = [os.path.join(folder, r) if not ACCESSION.fullmatch(str(r)) else r for r in st["references"]]
+
+    def _json(rel):
+        if not rel:
+            return None
+        with open(os.path.join(folder, rel)) as fh:
+            return json.load(fh)
+    patients = []
+    for e in old["patients"]:
+        idir = os.path.join(folder, e["folder"], "inputs")
+        pj = os.path.join(idir, "patient.json")
+        if not os.path.isfile(pj):
+            continue
+        with open(pj) as fh:
+            p = json.load(fh)
+        p["query"] = [os.path.join(idir, f) for f in sorted(os.listdir(idir)) if f != "patient.json"]
+        patients.append(p)
+    if not patients:
+        raise ValueError("No patient inputs found in this run folder.")
+    stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+    base_name = re.sub(r"^\d{8}_\d{6}_", "", old.get("name", "run"))
+    from . import online as _online
+    keep = _online.CACHE_DAYS
+    if fresh:
+        _online.CACHE_DAYS = 0   # read nothing from the cache; new answers are still saved to it
+    try:
+        return run_cohort(patients, refs, out_base or os.path.dirname(folder),
+                          annotation=_json(st.get("annotation")), gene=st.get("gene"), cds=st.get("cds"),
+                          strict=st.get("strict", False), online=st.get("online", True), known=_json(st.get("known")),
+                          run_name=f"{stamp}_reanalysis_{base_name}"[:120], log=log,
+                          use_clinvar=st.get("use_clinvar", True), clinvar_min_stars=st.get("clinvar_min_stars", 0))
+    finally:
+        _online.CACHE_DAYS = keep

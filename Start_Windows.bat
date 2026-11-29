@@ -23,6 +23,7 @@ if errorlevel 1 goto noenv
 ".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check pywebview
 if errorlevel 1 echo (Native window component could not be installed - an Edge app window will be used instead.)
 ".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check biopython >nul 2>nul
+".venv\Scripts\python.exe" -m pip install --quiet --disable-pip-version-check matplotlib >nul 2>nul
 echo checked> ".venv\window_checked.txt"
 
 :launch

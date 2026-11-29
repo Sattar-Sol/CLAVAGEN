@@ -1,11 +1,25 @@
 # Changelog
 
+## CLAVAGEN 1.0.3 (2026-11-28) - population-specific gnomAD data, MANE transcripts, expert-check flags and reclassification tracking
+Answers to questions from a clinical geneticist on population data, transcript choice and reclassification.
+- **gnomAD per genetic ancestry group.** The frequencies of every gnomAD v4 group (exomes and genomes) are now read from Ensembl VEP. Following ClinGen SVI, **BA1 and BS1 use the filtering allele frequency (FAF95) of the group with the highest value (grpmax)**, retrieved from the gnomAD API for single-nucleotide variants above the BS1 threshold; where FAF95 is not available (indels, API unreachable) the grpmax allele frequency is used and flagged for review. **PM2 stays on the overall allele frequency**, because a raw grpmax frequency is unstable at low allele counts (in the benchmark, PM2 on grpmax removed PM2 from 525 variants the panels gave it); when a variant is more frequent in one group, PM2 is flagged in red for a check of the allele count. grpmax excludes the bottlenecked groups (Amish, Ashkenazi Jewish, Finnish, Middle Eastern, remaining), as gnomAD does. The report shows the overall, grpmax and FAF95 values with their group. Without per-group data the overall frequency is used, as before.
+- **MANE transcripts.** The gene's MANE Select and MANE Plus Clinical transcripts are looked up (Ensembl) and the analysed transcript is labelled; with only a gene symbol, MANE Select is used. A non-MANE transcript is flagged for review.
+- **Expert check in red.** Points a specialist should verify are collected for every variant and sample and shown in red in the report (a box at the top of each patient section and in each variant card), the clinical summary, the cohort summary, the window and the new `expert_check` column: non-MANE transcript, failed or incomplete population data, criteria that could not be evaluated, heuristic in-silico evidence, a ClinVar class that differs from the automated criteria (or has fewer than 2 stars, conflicting submissions, a protein-only match), evidence entered by hand, apparent homozygotes, QC warnings, genes without a disease association, and reclassified variants.
+- **Reclassification tracking.** Every analysis adds its variants to `variant_history.jsonl` in the results folder. A later analysis of the same variant (same transcript, any version) reports "first analysis", "unchanged since", "criteria changed" or, in red, "CHANGED: VUS -> LP (since date)" with the criteria added and removed (new `change_since_last_analysis` column).
+- **Re-analysis with today's data:** `clavagen reanalyse <run folder>` or **Re-analyse** in History repeats a saved run, without the 30-day cache, and lists reclassified variants. Runs now keep a copy of their inputs and settings for this.
+- **ClinGen BA1 exception list built in** (Ghosh et al. 2018: ACAD9, GJB2, HFE x2, MEFV x2, PIBF1, ACADS, BTD): these common variants never receive BA1. Previously the list had to be supplied in an annotation file. Because BA1 now uses the highest population frequency, a red flag also appears whenever BA1/BS1 contradicts a reviewed (2+ star) pathogenic ClinVar record.
+- The first-start setup also installs matplotlib, so benchmark figures are drawn; `clavagen benchmark` warns at the start if it is missing.
+- `clavagen check-connection` also checks that per-population frequencies, FAF95 and MANE data are returned.
+- Benchmark: new columns `grpmax_af`, `faf95`, `transcript_mane`, `expert_check_flags`; coverage of these in the methods text.
+- 105 tests.
+
 ## CLAVAGEN 1.0.2 (2026-11-27) - benchmark fixes, clinical evidence input and gene rule profiles
 ### New: guided clinical evidence and gene rule profiles
 The full benchmark showed that most disagreements with ClinGen expert panels come from evidence a sequence cannot give (missing evidence) and from gene-specific panel rules (criterion assignment, evidence strength).
 - **Guided clinical evidence** (window: patient form; command line: `--clinical-evidence`; patient table: `clinical_evidence` column). Users describe what they observed - informative meioses, cases in trans, homozygous probands, a functional assay with its OddsPath, de novo occurrences, case-control data, affected probands, healthy carriers, phenotype specificity, lack of segregation, alternative cause - and CLAVAGEN converts it to PP1, PM3, PS3/BS3, PS2/PM6, PS4, BS2, BS4, BP2, BP5 and PP4 with the published ClinGen rules (SVI PM3 and de novo points, Brnich 2019 OddsPath, Jarvik & Browning / Kelly segregation). The calculation is shown in the report.
 - **Gene rule profiles** (window: section 3; command line: `--rules`): thresholds, criteria not used for the gene, fixed strengths, strength caps, start-loss PVS1 strength and segregation thresholds, copied from an expert panel specification. Every change is labelled with the profile's source.
 - `clavagen evidence-template` writes an example of both files.
+- **`clavagen simulate`**: a test cohort with random planted variants of 13 kinds (SNVs of every consequence, deletions, insertions, duplications, delins, exon-boundary, start/stop-loss, UTR) on RefSeq transcripts, with a patient table for the app and an answer key; `--run` analyses and scores it, `clavagen simulate-score` scores an analysis made in the app (variants found, exact HGVS, zygosity, extra calls, classification by kind).
 - Benchmark: a "with clinical evidence" simulation adds the experts' clinical criteria to CLAVAGEN's automated ones. On the full Evidence Repository (run 2), 3-tier agreement rises from 63.4% to 81.5% and Cohen's kappa from 0.44 to 0.70.
 - `clavagen benchmark-figures` now also recounts the summary, tables, methods text and report.
 
@@ -42,7 +56,7 @@ Found in the first benchmark pilot (PAH, MYH7, BRCA1, 48 variants).
   - run metadata for reproducibility: SHA-256 of the Evidence Repository file, its row filtering, Ensembl release, software and Python versions, command, start and end time;
   - `--resume` continues an interrupted run without re-analysing finished variants; progress lines show the estimated time left.
 - Benchmark: new `population_af` column, and data-source notes (transcript version, VEP problems) in the `note` column.
-- 88 automated tests.
+- 91 automated tests.
 
 ## CLAVAGEN 1.0.1 (2026-11-23) - benchmark improvements
 - **Fixed: indirect information leakage in the benchmark.** The leave-one-out step removed the tested variant's own ClinVar record, but hotspots and the loss-of-function mechanism are derived from ClinVar before that step:

@@ -179,6 +179,15 @@ class Pipeline:
                 ctx.setdefault("exon_boundaries_c", gb["exon_boundaries_c"])
         if auto and auto.get("_critical_sites"):
             ctx["critical_sites"] = auto["_critical_sites"]
+        if auto and auto.get("mane"):
+            ctx["mane"] = auto["mane"]
+        from .acmg import svi_ba1_exceptions
+        exc = svi_ba1_exceptions(ctx.get("gene"), ctx.get("transcript"))
+        if exc:
+            ctx["ba1_exceptions"] = set(ctx.get("ba1_exceptions") or set()) | exc
+        if ctx.get("transcript"):
+            from .online import mane_status
+            ctx["mane_status"], ctx["mane_note"] = mane_status(ctx["transcript"], ctx.get("mane"))
         import copy
         ctx["_online"] = copy.deepcopy(online_info)
         ctx["_derived"] = (auto or {}).get("_derived", [])
@@ -360,7 +369,8 @@ class Pipeline:
         unresolved = ctx.setdefault("population_unresolved", set())
         try:
             self.log(f"Looking up {len(todo)} variant(s) in gnomAD/REVEL/SpliceAI via Ensembl VEP...")
-            res = vep_lookup(list(todo_all), tx)
+            from .acmg import _threshold
+            res = vep_lookup(list(todo_all), tx, faf_min=_threshold(ctx, "bs1"))
         except Exception as e:
             res = {}
             err = e
@@ -377,7 +387,7 @@ class Pipeline:
                     retry[f"{other}:{c}"] = h
         if retry:
             try:
-                res2 = vep_lookup(list(retry), tx)
+                res2 = vep_lookup(list(retry), tx, faf_min=_threshold(ctx, "bs1"))
             except Exception as e:
                 res2, err = {}, err or e
             for h2, h in retry.items():
@@ -403,7 +413,10 @@ class Pipeline:
                 continue
             key = normalize_hgvs(v["hgvs_c"])
             if "af" in r and key not in ctx["population"]:
-                ctx["population"][key] = {"af": r["af"], "source": "gnomAD (Ensembl VEP)", "detail": r.get("af_detail")}
+                ctx["population"][key] = dict(
+                    {"af": r["af"], "source": "gnomAD v4 (Ensembl VEP)", "detail": r.get("af_detail")},
+                    **{k: r[k] for k in ("af_pops", "grpmax_af", "grpmax_group", "grpmax_dataset", "faf95",
+                                         "faf95_group", "faf95_dataset", "faf_note", "gnomad_id") if k in r})
                 n_af += 1
             ins = {k: r[k] for k in ("REVEL", "SpliceAI", "AlphaMissense") if k in r}
             if ins and key not in ctx["insilico"]:
@@ -419,14 +432,18 @@ class Pipeline:
             a = agg.setdefault(id(v), {"v": v, "af": None, "ins": {}})
             if "af" in r:
                 a["af"] = max(a["af"] or 0, r["af"])
+            if r.get("grpmax_af") is not None:
+                a["grpmax"] = max(a.get("grpmax") or 0, r["grpmax_af"])
             for k in ("REVEL", "SpliceAI", "AlphaMissense"):
                 if k in r:
                     a["ins"][k] = max(a["ins"].get(k, 0), r[k])
         for a in agg.values():
             key = normalize_hgvs(a["v"]["hgvs_p"])
             if a["af"] is not None:
-                ctx["population"].setdefault(key, {"af": a["af"], "source": "gnomAD (Ensembl VEP; max over possible "
-                                                                           "nucleotide changes)"})
+                ctx["population"].setdefault(key, dict({"af": a["af"], "source": "gnomAD v4 (Ensembl VEP; max over "
+                                                                                 "possible nucleotide changes)"},
+                                                       **({"grpmax_af": a["grpmax"]} if a.get("grpmax") is not None
+                                                          else {})))
             if a["ins"]:
                 ctx["insilico"].setdefault(key, a["ins"])
         if not res:
@@ -576,6 +593,8 @@ class Pipeline:
             samples.append(sample)
         from .genotype import apply_patient_genotype
         apply_patient_genotype(samples, self.patient, self.phases)
+        from .review import apply as review_flags
+        review_flags(samples, self.patient)
         return {
             "meta": {
                 "software": "CLAVAGEN", "version": __version__,
@@ -653,6 +672,10 @@ class Pipeline:
         pop = population_lookup(ctx, [v.get("hgvs_c"), v.get("hgvs_p")])
         v["population_af"] = pop.get("af") if pop else None
         v["population_source"] = (pop.get("source") if pop else None) or ctx.get("population_dataset")
+        for k in ("grpmax_af", "grpmax_group", "grpmax_dataset", "faf95", "faf95_group", "faf95_dataset",
+                  "faf_note", "af_pops"):
+            v[k] = (pop or {}).get(k)
+        v["transcript_mane"] = ctx.get("mane_status") or ""
         v["insilico"] = insilico_lookup(ctx, [v.get("hgvs_c"), v.get("hgvs_p")]) or {}
         from .family import vkey
         from .evidence import from_json

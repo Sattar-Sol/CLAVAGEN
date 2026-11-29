@@ -134,7 +134,12 @@ def coverage(ok):
             "population_af": prop(sum(1 for r in ok if r.get("population_af") is not None), len(ok)),
             "revel_missense": prop(sum(1 for r in mis if r.get("revel") is not None), len(mis)),
             "old_transcript_remapped": prop(sum(1 for r in ok if r.get("lookup_transcript")
-                                                and r["lookup_transcript"] != r["transcript"]), len(ok))}
+                                                and r["lookup_transcript"] != r["transcript"]), len(ok)),
+            "grpmax_af": prop(sum(1 for r in ok if r.get("grpmax_af") not in (None, "")), len(ok)),
+            "faf95": prop(sum(1 for r in ok if r.get("faf95") not in (None, "")), len(ok)),
+            "mane_select": prop(sum(1 for r in ok if r.get("transcript_mane") == "MANE Select"), len(ok)),
+            "expert_check": prop(sum(1 for r in ok if str(r.get("expert_check_flags") or "0") not in ("0", "")),
+                                 len(ok))}
 
 
 def noncomputable_use(ok):

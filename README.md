@@ -6,7 +6,7 @@
 
 ACMG/AMP variant classification for patients and families, from DNA, protein or Sanger sequences.
 
-![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey) ![License](https://img.shields.io/badge/license-MIT-green) ![Tests](https://img.shields.io/badge/tests-91%20passing-brightgreen)
+![Python](https://img.shields.io/badge/python-3.8%2B-blue) ![Platforms](https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-lightgrey) ![License](https://img.shields.io/badge/license-MIT-green) ![Tests](https://img.shields.io/badge/tests-105%20passing-brightgreen)
 
 CLAVAGEN is a desktop application for individual patients and whole families:
 - **Input:** it reads DNA sequences, protein sequences and Sanger traces (`.ab1`) in common file formats, against one or several reference genes.
@@ -29,11 +29,13 @@ CLAVAGEN is a desktop application for individual patients and whole families:
 | **Alignment & calling** | Affine-gap local alignment (pure Python, optional Biopython); SNVs, MNVs, insertions, deletions, duplications; HGVS 3′ normalisation; c. and p. names; exon/intron and NMD prediction |
 | **Sanger traces** | ABIF reader, quality trimming, heterozygous SNVs from double peaks, heterozygous indels separated into two alleles (forward and reverse reads), chromatogram per variant |
 | **Protein input** | Missense, nonsense, frameshift (`p.(Phe42LeufsTer19)`), stop-loss; DNA change inferred from the transcript |
-| **Annotation** | ClinVar (with review stars), RefSeq, UniProt, gnomAD, Ensembl VEP (REVEL, SpliceAI, AlphaMissense); 30-day cache; offline mode |
+| **Annotation** | ClinVar (with review stars), RefSeq, UniProt, gnomAD v4 per genetic ancestry group (grpmax allele frequency and filtering allele frequency FAF95), Ensembl VEP (REVEL, SpliceAI, AlphaMissense); MANE Select / Plus Clinical labelling of the transcript; 30-day cache; offline mode |
 | **Classification** | ACMG/AMP 2015 + ClinGen SVI (PVS1 decision tree, PM2_Supporting, calibrated REVEL), point-based tiers; ClinVar classification reported for known variants, automated class always shown beside it |
 | **Genotype** | One genotype per patient and gene across all files: heterozygous, homozygous, compound heterozygous (in trans / in cis / phase unknown), with variant types (null, missense, in-frame …) |
 | **Clinical evidence** | Guided input of what you observed (informative meioses, cases in trans, functional assay OddsPath, de novo occurrences, case counts, healthy carriers, phenotype specificity), converted to criteria and strengths with the published ClinGen rules; the calculation is shown in the report |
 | **Gene rule profiles** | Gene-specific settings copied from an expert panel specification (ClinGen CSpec): thresholds, criteria not used, fixed strengths and caps, start-loss PVS1, segregation thresholds |
+| **Expert check** | Points to verify before reporting shown in red: non-MANE transcript, missing or uncertain population data, a ClinVar class that differs from the automated criteria, evidence entered by hand, apparent homozygotes, QC problems |
+| **Reclassification** | Every classified variant is logged; a later analysis shows what changed since the last one (red when the class changed); `clavagen reanalyse` or *Re-analyse* in History repeats an old case with today's ClinVar and gnomAD data |
 | **Families** | De novo (PS2/PM6, also in siblings), phase (PM3/BP2), segregation (PP1/BS4), couple reproductive risk, pedigree drawing |
 | **Outputs** | Variant maps (SVG/PNG), local alignments, chromatograms, HTML report, clinical summary (Markdown/JSON), TSV, VCF, cohort overview |
 | **Benchmark** | Compares the automated engine with ClinGen expert-panel classifications (Evidence Repository), with confidence intervals, kappa, breakdowns by panel and variant type, a simulation of entered clinical evidence, manuscript tables and 600 dpi figures |
@@ -93,7 +95,7 @@ python3 -m clavagen benchmark --erepo erepo.tsv -o bench/                       
 ## Tests
 
 ```bash
-python3 -m pytest -q tests      # 91 tests, with or without Biopython
+python3 -m pytest -q tests      # 105 tests, with or without Biopython
 ```
 
 ## Limitations

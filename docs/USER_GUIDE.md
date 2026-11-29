@@ -118,6 +118,18 @@ For the figures, install matplotlib once: `.venv/bin/python -m pip install matpl
 
 **Run time:** each variant needs online look-ups. A 200-variant run takes roughly 15–30 min; Biopython, installed by the start files, keeps the alignment fast.
 
+### Test with random variants (`clavagen simulate`)
+Checks that CLAVAGEN finds and names every kind of variant correctly. It downloads RefSeq transcripts (10 genes by default) and plants one random variant per simulated patient: missense, nonsense, synonymous, 1-3 nt deletions, insertions, duplications, delins, exon-boundary, start-loss, stop-loss, 5' and 3' UTR. Each variant is placed so that its HGVS name is unambiguous; indels are homozygous, because a consensus sequence cannot show a heterozygous indel.
+
+```bash
+python3 -m clavagen simulate -n 100 -o sim100 --run          # make, analyse and score in one step
+python3 -m clavagen simulate -n 100 -o sim100                # or: only make the files ...
+python3 -m clavagen simulate-score sim100 "<results run folder>"   # ... and score an analysis done in the app
+```
+- `patients.csv` can be imported in the app (section 4, *Import patient list*); add the transcripts in `references.txt` to the reference list.
+- `answer_key.tsv` lists what was planted.
+- `simulation_score.md` / `.tsv` (in the results folder) show variants found, exact HGVS names, zygosity, extra calls and the classification of each variant kind.
+
 ### Several patients in one analysis
 The reference sequence, annotation and known variants are entered once and shared by all patients. Each patient then has their own sequences, details and evidence.
 - **Add a patient:** in section **4. Patients & clinical evidence**, click **+ Add patient**. A pop-up window asks for:
@@ -205,7 +217,9 @@ This is on by default (the *Search online databases automatically* checkbox; `--
 | **NCBI RefSeq** | Transcript sequence, CDS and exon structure. You can type just `NM_000518.5` as the reference. | Correct c. numbering, NMD prediction (PVS1 strength) |
 | **UniProt** | Domains/regions, active and binding sites, function, diseases (MIM, inheritance) | PM1, disease summary, inheritance |
 | **gnomAD** | Gene constraint (LOEUF, missense Z) | LOF mechanism support, PP2 (missense Z ≥ 3.09) |
-| **Ensembl VEP** | For each detected variant: gnomAD allele frequency, REVEL, SpliceAI, AlphaMissense, dbSNP rsID, ClinVar significance | BA1, BS1, PM2, PP3, BP4, BP7 |
+| **Ensembl VEP** | For each detected variant: gnomAD v4 allele frequency overall and per genetic ancestry group, REVEL, SpliceAI, AlphaMissense, dbSNP rsID, ClinVar significance | BA1, BS1, PM2, PP3, BP4, BP7 |
+| **gnomAD API** | Filtering allele frequency (FAF95, grpmax) for single-nucleotide variants above the BS1 threshold | BA1, BS1 |
+| **Ensembl** | MANE Select and MANE Plus Clinical transcripts of the gene | Transcript label; default transcript |
 
 - **Preview online annotation** shows what was found before you run.
 - **Order of precedence:** online data < built-in curated knowledge < annotation JSON file < manual known variants.
@@ -215,6 +229,30 @@ This is on by default (the *Search online databases automatically* checkbox; `--
 - **Record of sources:** every report has an **Annotation sources** section listing what was retrieved, when, and anything that was unavailable.
 - **Without internet:** the analysis still runs on the sequence alone (plus any file or manual entries), and the report says which sources were missing.
 - **REVEL licence:** REVEL scores are free for non-commercial use only.
+
+### Transcript (MANE)
+CLAVAGEN looks up the gene's **MANE Select** and **MANE Plus Clinical** transcripts (Ensembl) and labels the transcript you analysed. If you give only a gene symbol, the MANE Select transcript is used. A transcript that is not MANE, or whose MANE status could not be checked, is marked in red for review, because HGVS names and evidence may differ from the MANE Select transcript.
+
+### Expert check (red)
+Points a specialist should verify before reporting are shown in **red**: in a box at the top of each patient's report and clinical summary, in each variant card, in the cohort summary, in the window, and in the `expert_check` column of `cohort_summary.tsv`. They include:
+- a transcript that is not MANE (or MANE status unknown);
+- a failed gnomAD lookup, BA1/BS1 based on the allele frequency because FAF95 was not available, or no per-population data;
+- computable criteria that could not be evaluated (PVS1, PM2, BA1, BS1, PP3, BP4);
+- PP3/BP4 from the uncalibrated heuristic;
+- a reported class taken from ClinVar that differs from the automated criteria, a ClinVar record with fewer than 2 stars or conflicting submissions, or a match on the protein change only;
+- clinical evidence or reviewer criteria entered by hand;
+- an apparent homozygote (exclude a deletion of the other allele or allele drop-out);
+- QC warnings and genes without an annotated gene-disease association;
+- a variant whose class **changed since its last analysis**.
+
+### Reclassification: what changed since the last analysis
+Every analysis made in the window or with `clavagen cohort` adds one line per variant to **`variant_history.jsonl`** in the results folder (date, run, patient, transcript, class, criteria, data sources). When the same variant (same transcript, any version, and c. change) is analysed again, the report and `cohort_summary` show **"first analysis"**, **"unchanged since <date>"**, **"same class; criteria changed"** or, in red, **"CHANGED: VUS -> Likely pathogenic (since <date>)"** with the criteria added and removed.
+
+To check old cases against today's ClinVar and gnomAD data, click **Re-analyse** next to a run in **History**, or run:
+```bash
+.venv/bin/python -m clavagen reanalyse "<results folder>/<run folder>"
+```
+Re-analysis fetches today's ClinVar, gnomAD and in-silico data (the 30-day cache is not used; add `--use-cache` to reuse it). The new run is saved next to the old one and the variants whose class changed are listed. Runs made before 1.0.3 do not record their settings and cannot be re-analysed this way; analyse them again once.
 
 ### Using the window
 - **New analysis:** paste or load the query sequence(s), the reference(s) and the annotation JSON, then add patient details, phenotypes and reviewer evidence. **Load HBB example** fills in the demo.
@@ -326,7 +364,7 @@ Strength modifiers are `_VeryStrong`, `_Strong`, `_Moderate` and `_Supporting`. 
 | PVS1 | Nonsense, frameshift, canonical ±1/2 splice, start-loss or exon-boundary change in a gene with `lof_mechanism: true`. Strength follows the ClinGen PVS1 tree: NMD prediction (>50 nt upstream of the last junction), fraction of protein lost, critical region, start-loss → Moderate. |
 | PS1 / PM5 | Same amino-acid change, or a different pathogenic missense at the same residue, in `known_variants`. |
 | PM1 | Annotated hotspot or critical domain. The PP3+PM1 total is capped at Strong. |
-| PM2 / BS1 / BA1 | Allele frequency against inheritance-specific thresholds (configurable). PM2 is applied at Supporting strength (SVI 2020), and BA1 exceptions are respected. |
+| PM2 / BS1 / BA1 | gnomAD v4 frequencies against inheritance-specific thresholds (configurable). Following ClinGen SVI, BA1 and BS1 use the **filtering allele frequency (FAF95) of the genetic ancestry group with the highest value (grpmax)**; if FAF95 is not available (indels, gnomAD API unreachable) the grpmax allele frequency is used and the report asks for a check. PM2 uses the overall allele frequency, because a raw group frequency is unstable when only one or two alleles are seen in a small group; if the variant is more frequent in one group, PM2 is flagged in red so the allele count can be checked. grpmax excludes bottlenecked groups (Amish, Ashkenazi Jewish, Finnish, Middle Eastern, remaining), as in gnomAD. Without per-group data the overall frequency is used. PM2 is applied at Supporting strength (SVI 2020). The ClinGen SVI BA1 exception list (Ghosh et al. 2018) is built in; add other exceptions with `ba1_exceptions`. A frequency criterion that contradicts a reviewed pathogenic ClinVar record is flagged in red. |
 | PM4 / BP3 | In-frame indel or stop-loss; repeat context is detected for BP3. |
 | PP2 / BP1 | Gene-level flags `missense_constrained` and `truncating_only`. |
 | PP3 / BP4 | REVEL scores with calibrated thresholds (Pejaver 2022) and SpliceAI (≥0.2 / ≤0.1). If no score is supplied, a transparent **heuristic** is used instead: BLOSUM62, Grantham, physico-chemical class and ortholog conservation. It is flagged, and `--strict` disables it. |
@@ -375,6 +413,7 @@ pip install pytest && pytest -q
 ## Limitations
 
 - The software analyses only the region covered by the query. CNVs, large rearrangements and mosaicism are out of scope.
+- FAF95 is looked up for single-nucleotide variants only; for indels BA1/BS1 use the grpmax allele frequency (flagged for review).
 - Zygosity comes from IUPAC codes. A consensus sequence cannot show heterozygous indels.
 - The built-in knowledge base and the example population and in-silico values are illustrative. Use current gnomAD, ClinVar, ClinGen and OMIM data in your annotation.
 - Disease-specific ClinGen VCEP specifications change the generic rules: enter them as a gene rule profile (`--rules`).

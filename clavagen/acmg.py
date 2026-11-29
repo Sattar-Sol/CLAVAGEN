@@ -61,6 +61,23 @@ CRITERIA = {
 REVEL_PP3 = [(0.932, "Strong"), (0.773, "Moderate"), (0.644, "Supporting")]
 REVEL_BP4 = [(0.003, "VeryStrong"), (0.016, "Strong"), (0.183, "Moderate"), (0.290, "Supporting")]
 
+# ClinGen SVI BA1 exception list (Ghosh et al. 2018, Hum Mutat 39:1525, Table 1): variants above 5% in a
+# population that must not be called benign on frequency alone. Updates are posted by ClinGen SVI; extra
+# exceptions can be added per gene with "ba1_exceptions" in an annotation file or gene rule profile.
+SVI_BA1_EXCEPTIONS = [
+    ("ACAD9", "NM_014049", "c.-44_-41dupTAAG"), ("GJB2", "NM_004004", "c.109G>A"),
+    ("HFE", "NM_000410", "c.187C>G"), ("HFE", "NM_000410", "c.845G>A"), ("MEFV", "NM_000243", "c.1105C>T"),
+    ("MEFV", "NM_000243", "c.1223G>A"), ("PIBF1", "NM_006346", "c.1214G>A"), ("ACADS", "NM_000017", "c.511C>T"),
+    ("BTD", "NM_000060", "c.1330G>C")]
+
+
+def svi_ba1_exceptions(gene, transcript=None):
+    from .annotation import normalize_hgvs
+    base = (transcript or "").split(".")[0]
+    return {normalize_hgvs(c) for g, tx, c in SVI_BA1_EXCEPTIONS
+            if g == (gene or "").upper() and (not base or base == tx)}
+
+
 DEFAULT_THRESHOLDS = {
     "ba1": 0.05,
     "bs1": {"AD": 0.001, "AR": 0.01, "XL": 0.001, "default": 0.005},
@@ -325,20 +342,44 @@ def evaluate(v, ctx, user_ev=None, strict=False, patient_phenotypes=None, family
     ba1_t, bs1_t, pm2_t = _threshold(ctx, "ba1"), _threshold(ctx, "bs1"), _threshold(ctx, "pm2")
     ds = ctx.get("population_dataset") or "provided population data"
     if pop is not None:
-        af = float(pop.get("af", 0))
-        src = pop.get("source", ds)
-        exc = bool(nkeys & ctx.get("ba1_exceptions", set()))
-        if af > ba1_t and not exc:
-            C.append(Criterion("BA1", "met", "StandAlone", f"AF {af:.4g} > BA1 threshold {ba1_t} ({src})."))
-        elif af > ba1_t and exc:
-            C.append(Criterion("BA1", "not_met", "", f"AF {af:.4g} > {ba1_t} but variant is on the ClinGen BA1 exception list."))
-        elif af > bs1_t:
-            C.append(Criterion("BS1", "met", "Strong", f"AF {af:.4g} > disorder-specific BS1 threshold {bs1_t} ({src})."))
-        elif af <= pm2_t:
-            C.append(Criterion("PM2", "met", "Supporting",
-                               f"AF {af:.4g} <= PM2 threshold {pm2_t} ({src}); PM2 applied at Supporting (ClinGen SVI 2020)."))
+        # ClinGen SVI: BA1/BS1 on the filtering allele frequency (FAF95) of the genetic ancestry group with the
+        # highest value (grpmax), else on the grpmax AF, else on the overall AF. PM2 stays on the overall AF: a raw
+        # grpmax AF is unstable at low counts (one allele in a small group can exceed the PM2 threshold) - in the
+        # ClinGen benchmark it removed PM2 from 525 variants the panels gave PM2. A higher grpmax AF is reported
+        # and flagged for review instead.
+        af_all = float(pop.get("af", 0) or 0)
+        g = pop.get("grpmax_af")
+        grp = (f"grpmax AF {float(g):.4g} ({pop.get('grpmax_group')}, {pop.get('grpmax_dataset')})"
+               if g is not None else "")
+        if pop.get("faf95") is not None:
+            ben_af, ben_what = float(pop["faf95"]), (f"FAF95 {float(pop['faf95']):.4g}"
+                                                     f" ({pop.get('faf95_group') or '-'}, {pop.get('faf95_dataset')})")
+        elif g is not None:
+            ben_af, ben_what = float(g), grp + (f"; {pop['faf_note']}" if pop.get("faf_note") else "")
         else:
-            C.append(Criterion("PM2", "not_met", "", f"AF {af:.4g} above PM2 threshold {pm2_t} but below BS1 {bs1_t}."))
+            ben_af, ben_what = af_all, f"AF {af_all:.4g}"
+        rare_af, rare_what = af_all, f"overall AF {af_all:.4g}"
+        grp_note = f"; {grp}" if g is not None else ""
+        src = pop.get("source", ds)
+        allnote = f"; overall AF {af_all:.4g}" if (g is not None or pop.get("faf95") is not None) else ""
+        exc = bool(nkeys & ctx.get("ba1_exceptions", set()))
+        if ben_af > ba1_t and not exc:
+            C.append(Criterion("BA1", "met", "StandAlone", f"{ben_what} > BA1 threshold {ba1_t} ({src}{allnote})."))
+        elif ben_af > ba1_t and exc:
+            C.append(Criterion("BA1", "not_met", "", f"{ben_what} > {ba1_t} but variant is on the ClinGen BA1 "
+                                                     "exception list."))
+        elif ben_af > bs1_t:
+            C.append(Criterion("BS1", "met", "Strong", f"{ben_what} > disorder-specific BS1 threshold {bs1_t} "
+                                                       f"({src}{allnote})."))
+        elif rare_af <= pm2_t:
+            C.append(Criterion("PM2", "met", "Supporting",
+                               f"{rare_what} <= PM2 threshold {pm2_t} ({src}{grp_note}); PM2 applied at "
+                               "Supporting (ClinGen SVI 2020)."
+                               + (f" Note: more frequent in one group ({grp}); check." if g is not None and
+                                  float(g) > pm2_t else "")))
+        else:
+            C.append(Criterion("PM2", "not_met", "", f"{rare_what} above PM2 threshold {pm2_t}; "
+                                                     f"{ben_what} not above BS1 {bs1_t}{grp_note}."))
     elif has_pop_data and v.get("mol_type") == "protein" and not v.get("hgvs_c"):
         C.append(Criterion("PM2", "not_evaluated", "",
                            "Protein-level input: population frequency requires the nucleotide change "
