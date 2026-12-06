@@ -361,6 +361,10 @@ def run_benchmark(records, out_dir, flank=150, max_n=None, seed=7, genes=None, l
                 row["grpmax_af"] = v.get("grpmax_af")
                 row["faf95"] = v.get("faf95")
                 row["transcript_mane"] = v.get("transcript_mane", "")
+                _pm2 = next((c for c in v.get("criteria") or [] if c.get("code") == "PM2"), None)
+                row["pm2_status"] = (_pm2 or {}).get("status", "")
+                row["population_check"] = (v.get("population_check") or {}).get("status", "")
+                row["gnomad_coverage"] = (v.get("population_check") or {}).get("coverage", "")
                 # the simulated reads carry one allele, so every variant looks homozygous: not counted here
                 row["expert_check_flags"] = len([f for f in v.get("review_flags") or []
                                                  if not f.startswith("Apparently homozygous")])
@@ -481,7 +485,8 @@ def summarise(results, meta=None, seed=7):
 TSV_COLUMNS = ["gene", "transcript", "hgvs_c", "hgvs_p", "variant_type", "expert_class", "tool_class", "agree_5class",
                "agree_3tier", "expert_codes", "tool_codes", "expert_criteria", "tool_criteria", "points",
                "expert_computable_class", "disagreement", "tool_only_codes", "expert_only_codes", "strength_differences",
-               "expert_noncomputable_codes", "population_af", "grpmax_af", "faf95", "transcript_mane",
+               "expert_noncomputable_codes", "population_af", "grpmax_af", "faf95", "pm2_status", "population_check",
+               "gnomad_coverage", "transcript_mane",
                "expert_check_flags", "revel", "spliceai", "vep_resolved", "lookup_transcript", "panel", "disease",
                "moi", "caid", "clinvar_id", "seconds", "status", "note"]
 
@@ -509,7 +514,8 @@ def _write_tables(summary, out_dir):
     os.makedirs(td, exist_ok=True)
 
     def ci(d):
-        return f"{100 * d['p']:.1f} ({100 * d['ci95'][0]:.1f}-{100 * d['ci95'][1]:.1f})" if d and d.get("p") is not None else ""
+        return (f"{100 * (d['k'] / d['n'] if d.get('n') else d['p']):.1f} ({100 * d['ci95'][0]:.1f}-{100 * d['ci95'][1]:.1f})"
+                if d and d.get("p") is not None else "")
 
     def kci(d):
         return f"{d['kappa']:.3f} ({d['ci95'][0]:.3f}-{d['ci95'][1]:.3f})" if d and d.get("ci95", [None])[0] is not None else ""

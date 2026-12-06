@@ -56,6 +56,8 @@ def _panel(ax, letter):
 
 
 def _pct(d):
+    if d and d.get("k") is not None and d.get("n"):
+        return 100 * d["k"] / d["n"]     # exact value: the stored p is rounded to 4 decimals
     return 100 * d["p"] if d and d.get("p") is not None else 0.0
 
 

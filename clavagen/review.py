@@ -32,6 +32,20 @@ def variant_flags(v, ctx, patient=None):
     if key and key in set(ctx.get("population_unresolved") or ()):
         out.append("gnomAD lookup failed for this variant, so PM2/BA1/BS1 were not evaluated: check the frequency "
                    "in the gnomAD browser.")
+    # 1.0.4: PM2 and the gnomAD absence check
+    pm2 = next((c for c in v.get("criteria") or [] if c.get("code") == "PM2"), None)
+    pcs = (v.get("population_check") or {}).get("status")
+    if pm2 and pm2.get("status") == "needs_review" and pcs == "found_failed_qc":
+        out.append("PM2 needs review: the variant is in gnomAD only as a call that failed gnomAD quality filters. "
+                   "Check it in the gnomAD browser before deciding on PM2, BS1 or BA1.")
+    elif pm2 and pm2.get("status") == "needs_review":
+        out.append("PM2 needs review: the variant was not detected in gnomAD, but coverage at this position is "
+                   "limited. Confirm in the gnomAD browser and apply PM2 manually if justified.")
+    elif pm2 and pm2.get("status") == "met" and pcs in ("absent_coverage_unknown", "not_verified"):
+        out.append("PM2 assessment may be affected by variant representation or population database coverage. "
+                   "Review the normalised variant and database evidence before clinical use.")
+    if v.get("conflict_label"):
+        out.append(v["conflict_label"])
     ben = _met(v, "BA1", "BS1")
     if ben and v.get("faf95") is None and v.get("grpmax_af") is not None:
         out.append(f"{ben[0]['code']} is based on the grpmax allele frequency because the filtering allele frequency "
@@ -108,6 +122,12 @@ def sample_flags(sample):
     if sample.get("variants") and not c.get("diseases"):
         out.append("No gene-disease association annotated for this gene: check gene-disease validity "
                    "(e.g. ClinGen) before reporting.")
+    ctx = sample.get("context") or {}
+    gen = [n for n in ("ba1", "bs1", "pm2") if (ctx.get("thresholds") or {}).get(n) is None]
+    if sample.get("variants") and gen:
+        from .acmg import _threshold
+        out.append("Generic frequency threshold used (" + ", ".join(f"{n.upper()} {_threshold(ctx, n):g}" for n in gen)
+                   + "); a gene-specific threshold was not available.")
     for v in sample.get("variants", []):
         name = (v.get("hgvs_c_short") or v.get("hgvs_c") or v.get("hgvs_p") or v.get("id") or "")
         for f in v.get("review_flags") or []:

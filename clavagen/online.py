@@ -130,7 +130,9 @@ def http(url, data=None, headers=None, timeout=30, use_cache=True, kind="json"):
         body = json.dumps(data).encode()
         hdr["Content-Type"] = "application/json"
     last = None
-    for attempt in range(3):
+    # 1.0.4: gnomAD limits request rates (HTTP 429); give it more, longer pauses (10, 20, 30, 40 s) before giving up
+    tries = 5 if url.startswith(GNOMAD) else 3
+    for attempt in range(tries):
         try:
             req = urllib.request.Request(url, data=body, headers=hdr)
             with urllib.request.urlopen(req, timeout=timeout, context=ssl_context()) as r:
@@ -434,6 +436,8 @@ def parse_vep_record(rec, alt=None, transcript=None):
     if rec.get("seq_region_name") and rec.get("start") is not None:
         out["_loc"] = (str(rec["seq_region_name"]), int(rec["start"]), str(rec.get("allele_string", "")),
                        int(rec.get("strand") or 1))
+        if rec.get("end") is not None:
+            out["_end"] = int(rec["end"])
     tcs = rec.get("transcript_consequences", []) or []
     if transcript:
         base = transcript.split(".")[0]
@@ -562,7 +566,7 @@ def mappable(c, m):
     return bool(re.match(r"^c\.[-*]?\d", c))
 
 
-def vep_lookup(hgvs_list, transcript=None, faf_min=None):
+def vep_lookup(hgvs_list, transcript=None, faf_min=None, verify_absence=True, log_sources=None):
     """hgvs_list: ['NM_000518.5:c.20A>T', ...] -> {hgvs: parsed dict}.
 
     faf_min: also look up the gnomAD filtering allele frequency (FAF95, grpmax) for variants whose grpmax AF is
@@ -587,10 +591,21 @@ def vep_lookup(hgvs_list, transcript=None, faf_min=None):
         _add_revel(res, transcript)
     except OnlineError:
         pass  # REVEL is optional; PP3/BP4 then fall back as before
+    if verify_absence:
+        # 1.0.4: a variant without a VEP-linked gnomAD frequency is checked again by sequence-equivalent matching
+        # in gnomAD, then by coverage, before it counts as absent (PM2)
+        from . import popcheck
+        try:
+            popcheck.verify(res, log_sources)
+        except Exception as e:  # noqa: BLE001 - never let the check break the analysis
+            for r in res.values():
+                r.setdefault("population_check", {"status": "not_verified", "database": popcheck.DATABASE,
+                                                  "result": f"absence check failed ({e})"})
     if faf_min is not None:
         _add_faf(res, faf_min)
     for r in res.values():
         r.pop("_loc", None)
+        r.pop("_end", None)
     return res
 
 
@@ -607,8 +622,10 @@ def _gnomad_id(loc):
     return f"{chrom}-{start}-{ref}-{alt}"
 
 
-FAF_QUERY = "v{i}: variant(variantId: \"{vid}\", dataset: gnomad_r4) {{ exome {{ faf95 {{ popmax popmax_population }} }} " \
-            "genome {{ faf95 {{ popmax popmax_population }} }} }}"
+FAF_QUERY = "v{i}: variant(variantId: \"{vid}\", dataset: gnomad_r4) {{ exome {{ filters faf95 {{ popmax popmax_population }} }} " \
+            "genome {{ filters faf95 {{ popmax popmax_population }} }} }}"
+FAF_QUERY_NOFILTERS = FAF_QUERY.replace("filters ", "")
+_faf_filters = [True]   # 1.0.4: FAF95 from a dataset whose call failed gnomAD quality filters is not used
 
 
 def fetch_faf(variant_ids):
@@ -621,8 +638,14 @@ def fetch_faf(variant_ids):
     ids = list(dict.fromkeys(variant_ids))
     for i in range(0, len(ids), 20):
         chunk = ids[i:i + 20]
-        q = "{ " + " ".join(FAF_QUERY.format(i=k, vid=v) for k, v in enumerate(chunk)) + " }"
+        tmpl = FAF_QUERY if _faf_filters[0] else FAF_QUERY_NOFILTERS
+        q = "{ " + " ".join(tmpl.format(i=k, vid=v) for k, v in enumerate(chunk)) + " }"
         js = http(GNOMAD, data={"query": q}) or {}
+        if _faf_filters[0] and not js.get("data") and any("filters" in str(e.get("message", ""))
+                                                         for e in js.get("errors") or []):
+            _faf_filters[0] = False
+            q = "{ " + " ".join(FAF_QUERY_NOFILTERS.format(i=k, vid=v) for k, v in enumerate(chunk)) + " }"
+            js = http(GNOMAD, data={"query": q}) or {}
         if not js.get("data") and js.get("errors"):
             msgs = "; ".join(str(e.get("message")) for e in js["errors"][:2])
             if not any("not found" in str(e.get("message", "")).lower() for e in js["errors"]):
@@ -635,11 +658,17 @@ def fetch_faf(variant_ids):
                 continue
             best = None
             for ds in ("exome", "genome"):
+                if (d.get(ds) or {}).get("filters"):
+                    continue
                 f = ((d.get(ds) or {}).get("faf95") or {})
                 if f.get("popmax") is not None and (best is None or f["popmax"] > best["faf95"]):
                     best = {"faf95": float(f["popmax"]), "group": str(f.get("popmax_population") or ""),
                             "dataset": ds + "s"}
-            out[vid] = best or {"faf95": 0.0, "group": "", "dataset": ""}
+            failed_all = all((d.get(ds) or {}).get("filters") for ds in ("exome", "genome") if d.get(ds))
+            if best is None and failed_all and any(d.get(ds) for ds in ("exome", "genome")):
+                out[vid] = None     # only calls that failed quality filters: no reliable FAF95
+            else:
+                out[vid] = best or {"faf95": 0.0, "group": "", "dataset": ""}
     return out
 
 
@@ -649,7 +678,7 @@ def _add_faf(res, faf_min):
         g = r.get("grpmax_af") if r.get("grpmax_af") is not None else r.get("af")
         if g is None or g <= faf_min:
             continue
-        vid = _gnomad_id(r.get("_loc"))
+        vid = r.get("gnomad_id") or _gnomad_id(r.get("_loc"))
         if vid:
             todo.setdefault(vid, []).append(h)
         else:
@@ -1062,6 +1091,26 @@ def check_connection():
                     f"HBB c.20A>T FAF95 {f['faf95']:.4g} ({f['group']}, {f['dataset']})" if f else "variant not found"))
     except Exception as e:
         out.append(("gnomAD FAF95 (grpmax)", False, str(e).split(": ", 1)[-1]))
+    # 1.0.4: the absence check behind PM2 (reference sequence, gnomAD region variants, gnomAD coverage)
+    from . import popcheck
+    try:
+        w = popcheck.fetch_windows({"x": ("11", 5227002, 5227002)}).get("x")
+        vs = popcheck.fetch_region_variants({"x": ("11", 5226992, 5227012)}).get("x") or []
+        hit = any(v.get("variant_id") == "11-5227002-T-A" for v in vs)
+        out.append(("gnomAD indel matching", bool(w) and hit,
+                    f"reference window {'OK' if w else 'missing'}; {len(vs)} gnomAD variants in the HBB test region"
+                    + ("" if hit else " (c.20A>T not found)")
+                    + ("; quality filters read" if popcheck._filters_supported[0]
+                       else "; quality filters NOT available from the API")))
+    except Exception as e:
+        out.append(("gnomAD indel matching", False, str(e).split(": ", 1)[-1]))
+    try:
+        cov = popcheck.fetch_coverage({"x": ("11", 5227002, 5227002)}).get("x")
+        out.append(("gnomAD coverage", bool(cov),
+                    ", ".join(f"{k} {100 * v:.0f}% >=20x" for k, v in cov.items() if v is not None) if cov
+                    else "coverage not returned: PM2 absences will be marked 'coverage not assessed'"))
+    except Exception as e:
+        out.append(("gnomAD coverage", False, str(e).split(": ", 1)[-1]))
     try:
         m = fetch_mane("HBB")
         out.append(("Ensembl MANE", bool(m.get("select")), f"HBB MANE Select {m.get('select') or 'not returned'}"))

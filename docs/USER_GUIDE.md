@@ -238,12 +238,37 @@ Points a specialist should verify before reporting are shown in **red**: in a bo
 - a transcript that is not MANE (or MANE status unknown);
 - a failed gnomAD lookup, BA1/BS1 based on the allele frequency because FAF95 was not available, or no per-population data;
 - computable criteria that could not be evaluated (PVS1, PM2, BA1, BS1, PP3, BP4);
+- PM2 marked Needs review (limited gnomAD coverage) or applied although absence could not be verified (1.0.4);
+- conflicting pathogenic and benign evidence, and generic (not gene-specific) frequency thresholds (1.0.4);
 - PP3/BP4 from the uncalibrated heuristic;
 - a reported class taken from ClinVar that differs from the automated criteria, a ClinVar record with fewer than 2 stars or conflicting submissions, or a match on the protein change only;
 - clinical evidence or reviewer criteria entered by hand;
 - an apparent homozygote (exclude a deletion of the other allele or allele drop-out);
 - QC warnings and genes without an annotated gene-disease association;
 - a variant whose class **changed since its last analysis**.
+
+### PM2 and the gnomAD absence check (new in 1.0.4)
+A variant is only called "absent from gnomAD" after a check. CLAVAGEN takes the variant's genomic position, reads the reference sequence around it, lists every gnomAD v4 variant nearby and compares them by the DNA sequence each one produces. This finds insertions and deletions written differently in gnomAD (e.g. shifted along a repeat). The report's **Population check** line and the `population_check` column show the database, the query, the normalised variant (e.g. `7-1011-AT-A`), the result and the coverage.
+
+| Result of the check | PM2 |
+|---|---|
+| Found in gnomAD (directly or after matching) | frequency used for BA1 / BS1 / PM2 as usual |
+| Not found, position well covered (at least 50% of exome or genome samples at 20x or more) | **Applied** (Supporting) |
+| Listed in gnomAD only with AC0 (no high-quality genotype carries it) | treated as not detected; coverage decides as above |
+| Found only as a call that failed other gnomAD quality filters (e.g. AS_VQSR, in a homopolymer) | **Needs review** (red): the frequency is not used and the variant is not treated as absent; check it in the gnomAD browser |
+| Not found, limited coverage | **Needs review** (red, not applied automatically): confirm in the gnomAD browser and add PM2 by hand if justified |
+| Not found, coverage could not be retrieved, or the check failed | **Applied**, with the warning "PM2 assessment may be affected by variant representation or population database coverage. Review the normalised variant and database evidence before clinical use." |
+
+### Evidence status, conflicting evidence and generic thresholds (new in 1.0.4)
+- Every criterion is shown as **Applied**, **Not applied**, **Not evaluated** (information missing or the rule does not apply) or **Needs review** (an automated result exists but a person must decide; shown in red; never counted).
+- When pathogenic and benign criteria both reach a classification, the 2015 ACMG/AMP rules give **VUS** and the report says so: "Conflicting evidence: ... Final classification: VUS (2015 ACMG/AMP rules). Bayesian points: ..." The Bayesian points class is a separate result shown for information; it may differ from the final classification and does not replace it.
+- When no gene-specific BA1/BS1/PM2 threshold is set (gene rule profile or annotation), the criterion text and the expert-check box say "Generic frequency threshold used; a gene-specific threshold was not available."
+
+### Comparing two versions (`clavagen compare-runs`, new in 1.0.4)
+```bash
+.venv/bin/python -m clavagen compare-runs old/benchmark_results.tsv new/benchmark_results.tsv -o change_impact
+```
+Works with two benchmark result files or two `giab_variants.tsv` files. Writes `change_impact.md` (agreement before and after, PM2 changes, class changes by variant type and SNV/indel, the gnomAD check results, examples) and `changed_variants.tsv`.
 
 ### Reclassification: what changed since the last analysis
 Every analysis made in the window or with `clavagen cohort` adds one line per variant to **`variant_history.jsonl`** in the results folder (date, run, patient, transcript, class, criteria, data sources). When the same variant (same transcript, any version, and c. change) is analysed again, the report and `cohort_summary` show **"first analysis"**, **"unchanged since <date>"**, **"same class; criteria changed"** or, in red, **"CHANGED: VUS -> Likely pathogenic (since <date>)"** with the criteria added and removed.

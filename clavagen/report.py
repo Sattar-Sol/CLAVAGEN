@@ -24,7 +24,7 @@ TSV_COLS = ["id", "query_id", "ref_id", "gene", "mol_type", "kind", "ref_pos", "
             "clinvar_stars", "clinvar_review", "clinvar_source", "nucleotide_inferred",
             "vus_subtier", "points", "points_classification", "rule", "criteria_met",
             "database_assertions", "interpretation", "grpmax_af", "grpmax_group", "faf95", "faf95_group",
-            "transcript_mane", "review_flags"]
+            "transcript_mane", "population_check", "conflict_label", "review_flags"]
 
 
 def _safe(s):
@@ -109,6 +109,8 @@ def write_tsv(results, path):
             row = []
             for c in TSV_COLS:
                 x = v.get(c, "")
+                if c == "population_check" and isinstance(x, dict):
+                    x = _pc_text(x)
                 if isinstance(x, list):
                     x = ";".join(map(str, x))
                 row.append("" if x is None else x)
@@ -253,7 +255,7 @@ def write_markdown(results, path):
             L.append("| Criterion | Status | Strength | Source | Rationale |")
             L.append("|---|---|---|---|---|")
             for cr in v["criteria"]:
-                L.append(f"| {cr['label']} | {cr['status']} | {cr['strength'] or '-'} | {cr['source']} | "
+                L.append(f"| {cr['label']} | {cr.get('status_label', cr['status'])} | {cr['strength'] or '-'} | {cr['source']} | "
                          f"{cr['rationale'].replace('|', '/')} |")
         L += ["", "### Recommendations", ""] + [f"- {r}" for r in c["recommendations"]]
         f = c.get("family")
@@ -377,6 +379,23 @@ def _pop_text(v):
     return "; ".join(parts) + f" ({v.get('population_source') or ''})"
 
 
+PC_LABELS = {"found": "Found in gnomAD (via Ensembl VEP)",
+             "found_after_matching": "Found in gnomAD after sequence-equivalent matching",
+             "found_failed_qc": "In gnomAD only as a call that failed quality filters - frequency not used",
+             "absent_covered": "Not detected in gnomAD; position adequately covered",
+             "absent_low_coverage": "Not detected in gnomAD; coverage limited - absence uncertain",
+             "absent_coverage_unknown": "Not detected in gnomAD; coverage not assessed",
+             "not_verified": "Absence not verified"}
+
+
+def _pc_text(pc):
+    parts = [PC_LABELS.get(pc.get("status"), str(pc.get("status")))]
+    for k in ("normalised", "coverage", "result", "database"):
+        if pc.get(k):
+            parts.append(f"{k}: {pc[k]}")
+    return "; ".join(parts)
+
+
 def _check_box(flags, title="Expert check"):
     if not flags:
         return ""
@@ -413,7 +432,7 @@ def write_html(results, path):
         vcards = []
         for v in s["variants"]:
             crit_rows = "".join(
-                f"<tr class='{cr['status']}'><td class='mono'>{escape(cr['label'])}</td><td>{escape(cr['status'].replace('_', ' '))}</td>"
+                f"<tr class='{cr['status']}'><td class='mono'>{escape(cr['label'])}</td><td>{escape(cr.get('status_label') or cr['status'].replace('_', ' '))}</td>"
                 f"<td>{escape(cr['strength'] or '-')}</td><td>{cr['points'] if cr['status'] == 'met' else ''}</td>"
                 f"<td>{escape(cr['source'])}</td><td>{escape(cr['rationale'])}</td></tr>" for cr in v["criteria"])
             facts = [("Reference position", f"{v['ref_pos']}" + (f"-{v['ref_end']}" if v['ref_end'] > v['ref_pos'] else "")),
@@ -432,7 +451,15 @@ def write_html(results, path):
                      ("ClinVar", (f"{v['clinvar_classification']} " + ("\u2605" * (v.get('clinvar_stars') or 0) or "0\u2605") +
                                   f" {v.get('clinvar_review', '')} {v.get('clinvar_source', '')}")
                       if v.get("clinvar_classification") else "no matching record"),
-                     ("Points framework", f"{v['points']} -> {v['points_classification']}")]
+                     ("Points framework", f"{v['points']} -> {v['points_classification']}"
+                      + (f" ({v['points_note']})" if v.get("points_note") else ""))]
+            if v.get("conflict_label"):
+                facts.insert(facts.index(next(f for f in facts if f[0] == "Automated ACMG")) + 1,
+                             ("Conflicting evidence", v["conflict_label"]))
+            if v.get("population_check"):
+                pc = v["population_check"]
+                facts.insert(facts.index(next(f for f in facts if f[0] == "Population AF")) + 1,
+                             ("Population check", _pc_text(pc)))
             if v.get("notes"):
                 facts.append(("Notes", " | ".join(v["notes"])))
             if "reclassification" in v:
@@ -508,7 +535,7 @@ pre.aln .mm,span.mm{{background:#dc2626;color:#fff}} pre.aln .het,span.het{{back
 pre.aln .gap,span.gap{{background:#64748b;color:#fff}} pre.aln .sim{{background:#2563eb;color:#fff}}
 .vcard{{border:1px solid var(--line);border-left:6px solid #999;border-radius:8px;padding:10px 14px;margin:12px 0}}
 .vcard h4{{margin:2px 0 6px}} .grid{{display:grid;grid-template-columns:minmax(280px,1fr) 2fr;gap:14px;align-items:start}}
-.facts th{{width:42%;font-weight:600}} tr.not_met td,tr.not_evaluated td{{color:var(--muted)}}
+.facts th{{width:42%;font-weight:600}} tr.not_met td,tr.not_evaluated td{{color:var(--muted)}} tr.needs_review td{{color:#b00020}}
 tr.met td:first-child{{font-weight:700}} li.warn{{color:#b45309}}
 .check{{color:#c00000}} .checkbox{{border:2px solid #c00000;background:#fff5f5;color:#c00000;border-radius:8px;padding:8px 14px;margin:10px 0}}
 .checkbox b{{display:block;margin-bottom:4px}} .checkbox ul{{margin:0;padding-left:18px}}

@@ -370,7 +370,8 @@ class Pipeline:
         try:
             self.log(f"Looking up {len(todo)} variant(s) in gnomAD/REVEL/SpliceAI via Ensembl VEP...")
             from .acmg import _threshold
-            res = vep_lookup(list(todo_all), tx, faf_min=_threshold(ctx, "bs1"))
+            _src = ctx["_online"].setdefault("sources", []) if ctx.get("_online") is not None else None
+            res = vep_lookup(list(todo_all), tx, faf_min=_threshold(ctx, "bs1"), log_sources=_src)
         except Exception as e:
             res = {}
             err = e
@@ -418,6 +419,8 @@ class Pipeline:
                     **{k: r[k] for k in ("af_pops", "grpmax_af", "grpmax_group", "grpmax_dataset", "faf95",
                                          "faf95_group", "faf95_dataset", "faf_note", "gnomad_id") if k in r})
                 n_af += 1
+            if r.get("population_check"):
+                ctx.setdefault("population_check", {})[key] = r["population_check"]
             ins = {k: r[k] for k in ("REVEL", "SpliceAI", "AlphaMissense") if k in r}
             if ins and key not in ctx["insilico"]:
                 ctx["insilico"][key] = ins
@@ -675,6 +678,10 @@ class Pipeline:
         for k in ("grpmax_af", "grpmax_group", "grpmax_dataset", "faf95", "faf95_group", "faf95_dataset",
                   "faf_note", "af_pops"):
             v[k] = (pop or {}).get(k)
+        from .annotation import normalize_hgvs as _nhk
+        _pc = ctx.get("population_check") or {}
+        v["population_check"] = next((_pc[_nhk(x)] for x in (v.get("hgvs_c"), v.get("hgvs_p")) if x and _nhk(x) in _pc),
+                                     None)
         v["transcript_mane"] = ctx.get("mane_status") or ""
         v["insilico"] = insilico_lookup(ctx, [v.get("hgvs_c"), v.get("hgvs_p")]) or {}
         from .family import vkey

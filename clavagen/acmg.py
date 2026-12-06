@@ -88,7 +88,7 @@ DEFAULT_THRESHOLDS = {
 @dataclass
 class Criterion:
     code: str
-    status: str            # met | not_met | not_evaluated
+    status: str            # met | not_met | not_evaluated | needs_review
     strength: str = ""
     rationale: str = ""
     source: str = "automated"  # automated | heuristic | user | database
@@ -114,8 +114,17 @@ class Criterion:
     def to_dict(self):
         d = asdict(self)
         d.update(label=self.label, direction=self.direction, points=self.points,
+                 status_label=STATUS_LABELS.get(self.status, self.status),
                  description=CRITERIA.get(self.code, ("", "", ""))[2])
         return d
+
+
+# 1.0.4 status labels shown to users. "Not evaluated" = the criterion could not be assessed (information missing or
+# rule not applicable); "Needs review" = an automated result exists but a known limitation means a person must decide.
+STATUS_LABELS = {"met": "Applied", "not_met": "Not applied", "not_evaluated": "Not evaluated",
+                 "needs_review": "Needs review"}
+POINTS_NOTE = ("The Bayesian points class is a separate result shown for information; it may differ from the final "
+               "ACMG/AMP classification and does not replace it.")
 
 
 def _inh_key(inh):
@@ -335,6 +344,7 @@ def evaluate(v, ctx, user_ev=None, strict=False, patient_phenotypes=None, family
                                f"In domain {', '.join(d['name'] for d in v['domains'])} (not flagged critical/hotspot)."))
 
     # ---------------- population: BA1 / BS1 / PM2
+    _n_pop = len(C)
     pop = population_lookup(ctx, keys)
     has_pop_data = bool(ctx.get("population")) or bool(ctx.get("population_dataset"))
     if nkeys & set(ctx.get("population_unresolved") or ()):
@@ -385,12 +395,42 @@ def evaluate(v, ctx, user_ev=None, strict=False, patient_phenotypes=None, family
                            "Protein-level input: population frequency requires the nucleotide change "
                            "(supply a p.-keyed entry in 'population' or analyse the DNA sequence)."))
     elif has_pop_data:
-        C.append(Criterion("PM2", "met", "Supporting",
-                           f"Absent from {ds}; PM2 applied at Supporting (ClinGen SVI 2020). "
-                           "Confirm adequate coverage at this position."))
+        chk = next(((ctx.get("population_check") or {})[k] for k in nkeys
+                    if k in (ctx.get("population_check") or {})), None)
+        st = (chk or {}).get("status")
+        how = ""
+        if chk:
+            how = f" [{chk.get('database', ds)}; {chk.get('query', '')}" + \
+                  (f"; coverage: {chk['coverage']}" if chk.get("coverage") else "") + "]"
+        if st == "absent_covered":
+            C.append(Criterion("PM2", "met", "Supporting",
+                               "Not detected in gnomAD after sequence-equivalent matching, and the position is "
+                               "adequately covered; PM2 applied at Supporting (ClinGen SVI 2020)." + how))
+        elif st == "found_failed_qc":
+            C.append(Criterion("PM2", "needs_review", "",
+                               "Present in gnomAD only as a call that failed gnomAD quality filters, so its frequency "
+                               "is not reliable and the variant is not treated as absent: PM2 not applied "
+                               "automatically. Check the variant in the gnomAD browser." + how))
+        elif st == "absent_low_coverage":
+            C.append(Criterion("PM2", "needs_review", "",
+                               "Not detected in gnomAD, but coverage at this position is limited, so absence is "
+                               "uncertain: PM2 not applied automatically. Confirm in the gnomAD browser and "
+                               "apply PM2 manually if justified." + how))
+        else:
+            C.append(Criterion("PM2", "met", "Supporting",
+                               f"Absent from {ds}; PM2 applied at Supporting (ClinGen SVI 2020). PM2 assessment may "
+                               "be affected by variant representation or population database coverage. Review the "
+                               "normalised variant and database evidence before clinical use." + how))
     else:
         C.append(Criterion("PM2", "not_evaluated", "",
                            "No population data supplied - query gnomAD and add to annotation 'population'."))
+
+    # 1.0.4: make the use of generic (not gene-specific) frequency thresholds visible
+    _gen = [n for n in ("ba1", "bs1", "pm2") if (ctx.get("thresholds") or {}).get(n) is None]
+    if _gen:
+        for c in C[_n_pop:]:
+            if c.code in ("BA1", "BS1", "PM2") and c.code.lower() in _gen and c.status != "not_evaluated":
+                c.rationale += " Generic frequency threshold used; a gene-specific threshold was not available."
 
     # ---------------- PM4 / BP3
     # "Repetitive region" = a repeat at the protein level (e.g. poly-Ala, poly-His, poly-Gln tracts): >=5 identical
@@ -652,6 +692,11 @@ def combine(criteria):
         pclass = "Benign"
     if cnt["BA"]:
         pclass = "Benign"
+    conflict = ""
+    if used.startswith("Conflicting evidence"):
+        conflict = (f"Conflicting evidence: {path} and {ben} criteria both met ({rule} vs {brule}). Final "
+                    f"classification: VUS (2015 ACMG/AMP rules). Bayesian points: {points} (points class: {pclass}). "
+                    + POINTS_NOTE)
     sub = ""
     if rules_class == "Uncertain significance":
         sub = "VUS-high" if points >= 4 else ("VUS-mid" if points >= 2 else "VUS-low")
@@ -662,6 +707,8 @@ def combine(criteria):
         "points_classification": pclass,
         "vus_subtier": sub,
         "concordant": rules_class == pclass,
+        "conflict_label": conflict,
+        "points_note": "" if rules_class == pclass else POINTS_NOTE,
         "criteria_met": [c.label for c in met],
         "counts": cnt,
     }

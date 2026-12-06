@@ -284,6 +284,14 @@ def _print_changes(summ, folder):
         print(f"    {r['patient_id']}: {r['gene']} {r['hgvs_c']} - {r['change_since_last_analysis']}")
 
 
+def cmd_compare(args):
+    from .compare import compare
+    r = compare(args.old, args.new, args.outdir)
+    print(f"{r['both']} variants in both runs; {r['changed']} with a changed PM2 status or classification.")
+    print(f"Report: {os.path.join(args.outdir, 'change_impact.md')}")
+    return 0
+
+
 def cmd_reanalyse(args):
     from .cohort import reanalyse_run
     summ = reanalyse_run(args.run_folder, args.outdir, log=lambda m: print("  ", m), fresh=not args.use_cache)
@@ -498,6 +506,12 @@ def main(argv=None):
     p.add_argument("--use-cache", action="store_true",
                    help="Reuse online data cached in the last 30 days (default: fetch today's data).")
     p.set_defaults(func=cmd_reanalyse)
+    p = sub.add_parser("compare-runs", help="Change-impact report between two benchmark or GIAB result files "
+                                            "(e.g. CLAVAGEN 1.0.3 versus 1.0.4).")
+    p.add_argument("old", help="Older benchmark_results.tsv (or giab_variants.tsv).")
+    p.add_argument("new", help="Newer file of the same kind.")
+    p.add_argument("-o", "--outdir", default="change_impact")
+    p.set_defaults(func=cmd_compare)
     p = sub.add_parser("benchmark", help="Benchmark the ACMG engine against ClinGen Evidence Repository expert classifications.")
     p.add_argument("--erepo", help="Evidence Repository tabbed export (TSV). Omit to download it (internet needed).")
     p.add_argument("--max", type=int, default=200, help="Maximum variants (stratified sample; default 200, 0 = all).")
